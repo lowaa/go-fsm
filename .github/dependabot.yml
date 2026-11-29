@@ -5,34 +5,43 @@ version: 2
 # bad or compromised.
 updates:
   # The actions and go-quality's reusable workflows, all pinned by SHA.
+  # go-quality is our own release, tested before it's tagged, so it skips the
+  # cooldown and gets its own pull request: its workflows and its scripts
+  # (the tools/ pin below) share an interface, so they should move together.
   - package-ecosystem: github-actions
     directories: ["/"]
     schedule:
       interval: weekly
     cooldown:
       default-days: 14
+      exclude: ["lowaa/go-quality*"]
     groups:
+      go-quality:
+        patterns: ["lowaa/go-quality*"]
       actions:
         patterns: ["*"]
         update-types: ["minor", "patch"]
 
-  # The library's own dependencies.
+  # The library's own dependencies. The other lowaa libraries are our own
+  # releases, so they skip the cooldown and come in their own group.
   - package-ecosystem: gomod
     directories: ["/"]
     schedule:
       interval: weekly
     cooldown:
       default-days: 14
+      exclude: ["github.com/lowaa/*"]
     groups:
+      lowaa:
+        patterns: ["github.com/lowaa/*"]
       go:
         patterns: ["*"]
         update-types: ["minor", "patch"]
 
   # Only the go-quality pin: the tools' versions come from it, as the set
   # go-quality tested. A bump can report new findings: fix them in that pull
-  # request. The reusable workflows' SHA moves with the actions above; the
-  # two may differ for a while, as the workflows only run this repo's scripts.
-  # No cooldown: go-quality is our own release, tested before it's tagged.
+  # request. The reusable workflows' SHA comes in a separate pull request
+  # (above) the same week; merge the two together. No cooldown, as above.
   - package-ecosystem: gomod
     directories: ["/tools"]
     schedule:
