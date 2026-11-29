@@ -106,7 +106,6 @@ func TestWithdrawnBeforeBegin(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	res := r.call(ctx, callOf(kNote, "withdrawn call"))
-	require.NoError(t, r.a.Post(ctx, note("withdrawn post")))
 	r.post(note("kept"))
 	cancel()
 	got := recv(t, res, "withdrawn call")
@@ -120,14 +119,31 @@ func TestWithdrawnBeforeBegin(t *testing.T) {
 	assert.Zero(t, r.openCalls())
 }
 
-// A durable event is handled although its caller gave up: its cause is
-// already stored.
+// A Post's ctx bounds only the queuing: once queued, its event runs although
+// the ctx ends, as a handler's request ctx does when the handler returns. One
+// whose ctx is done already isn't queued.
+func TestPostIsNeverWithdrawn(t *testing.T) {
+	r := newRig(t).run()
+	r.block()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	require.NoError(t, r.a.Post(ctx, note("posted")))
+	cancel()
+	require.ErrorIs(t, r.a.Post(ctx, note("too late")), context.Canceled)
+
+	r.unblock()
+	r.sync()
+	r.committed("posted")
+}
+
+// A durable call's event is handled although its caller gave up: its cause
+// is already stored.
 func TestDurableIsNotWithdrawn(t *testing.T) {
 	r := newRig(t).run()
 	r.block()
 
 	ctx, cancel := context.WithCancel(context.Background())
-	require.NoError(t, r.a.Post(ctx, note("durable post"), Durable()))
+	r.post(note("durable post"), Durable())
 	res := r.call(ctx, callOf(kNote, "durable call"), Durable())
 	cancel()
 	got := recv(t, res, "abandoned durable call")

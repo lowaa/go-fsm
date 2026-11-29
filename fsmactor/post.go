@@ -12,10 +12,11 @@ type PostOption func(*postOptions)
 
 type postOptions struct{ durable bool }
 
-// Durable marks an event whose cause is already stored, such as a message
-// queued in a database: its caller giving up doesn't withdraw it. Close
-// still drops it if it's queued, which is safe only because the owner
-// replays it from its store on restart.
+// Durable marks a Call's event whose cause is already stored, such as a
+// message queued in a database: its caller giving up doesn't withdraw it.
+// Close still drops it if it's queued, which is safe only because the owner
+// replays it from its store on restart. A Post is never withdrawn, so it
+// changes nothing there.
 func Durable() PostOption { return func(o *postOptions) { o.durable = true } }
 
 func (a *Actor[S, K, E, C, F]) envelope(ctx context.Context, ev E, opts []PostOption) *envelope[E] {
@@ -26,12 +27,19 @@ func (a *Actor[S, K, E, C, F]) envelope(ctx context.Context, ev E, opts []PostOp
 	return &envelope[E]{ev: ev, ctx: ctx, durable: o.durable}
 }
 
-// Post queues ev, and returns without waiting for it. If ctx is done before
-// the actor begins it, it is withdrawn, unless it's Durable. Its error, if
-// any, goes to Config.OnError. Post fails with ErrClosed after Close, and
-// with ErrMailboxFull when a bounded mailbox is full.
-func (a *Actor[S, K, E, C, F]) Post(ctx context.Context, ev E, opts ...PostOption) error {
-	return a.mailbox.put(a.envelope(ctx, ev, opts), true)
+// Post queues ev, and returns without waiting for it. ctx bounds only the
+// queuing: done already, Post returns its error and queues nothing, but once
+// Post has returned nil the event is never withdrawn. So a handler can pass
+// its request's ctx, and the event isn't lost when the handler returns.
+// Withdrawal is for a Call, whose caller is waiting. Its error, if any, goes
+// to Config.OnError. Post fails with ErrClosed after Close, and with
+// ErrMailboxFull when a bounded mailbox is full. No PostOption changes a
+// Post: they are for Call.
+func (a *Actor[S, K, E, C, F]) Post(ctx context.Context, ev E, _ ...PostOption) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return a.mailbox.put(own(ev), true)
 }
 
 // Call queues the event build makes from the call's ID, and waits for its

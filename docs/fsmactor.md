@@ -15,7 +15,7 @@ It exists because slop-bot's agent actor (WP3 d1) hand-rolled all of this, and s
 - **One goroutine owns the machine.** Nothing else touches it, its context or its results.
 - **Post and Call.** `Post` is fire and forget. `Call` waits for an answer, which may come from a later microstep, after asynchronous work.
 - **Callers can give up.** A call whose caller gives up before the actor begins it is withdrawn. One already begun runs on, and its late answer is discarded.
-- **Durable events are never withdrawn.** An event whose side effect is already stored (a message queued in the database) is handled even if its caller gives up.
+- **Durable events are never withdrawn.** A call's event whose side effect is already stored (a message queued in the database) is handled even if its caller gives up. A `Post`'s event is never withdrawn at all.
 - **Effects' work is tracked.** Slow effects run on goroutines the actor tracks, under a context it cancels. `Close` waits for them, with a bound.
 - **Scoped work, and what follows it.** Work tied to a state is cancelled when that state is exited, so its side effect stops rather than only its outcome being ignored. Example: a `git worktree add` for a turn that's no longer happening. Cancellation is asynchronous, so cleanup that must not race the work runs only after the scope's work has returned.
 - **Callers that give up reach the machine.** A deferred call whose caller stops waiting is reported to the machine as an event, so it can unwind: an attach abandoned half way releases its lease.
@@ -62,7 +62,8 @@ type Config[State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.Cloner[Ctx]
 // Run is the actor's loop. It returns when ctx is done or Close is called.
 func (a *Actor[...]) Run(ctx context.Context) error
 
-// Post queues ev. It fails with ErrClosed after Close.
+// Post queues ev. It fails with ErrClosed after Close. Its ctx bounds only
+// the queuing: once Post returns nil, the event is never withdrawn.
 func (a *Actor[...]) Post(ctx context.Context, ev Event, opts ...PostOption) error
 
 // Call queues the event make builds from the call's ID, and waits for its
@@ -160,7 +161,7 @@ The `Runner` runs on the actor's goroutine, so effects are handled in the order 
 
 ### Durable events
 
-`Post(ctx, ev, Durable())` and `Call(..., Durable())` mark an event as durable. Its caller giving up doesn't withdraw it. Use it for an event whose cause is already stored: in slop-bot, a `Tell` whose message is already in the database. `Close` still answers a queued durable event with `ErrDropped`. **That is safe only because the owner replays it from its store on restart:** the store, not the actor, is what remembers it. An event that isn't stored somewhere shouldn't be marked durable.
+`Call(..., Durable())` marks a call's event as durable. Its caller giving up doesn't withdraw it. (A `Post`'s event is never withdrawn, so `Durable` changes nothing there.) Use it for an event whose cause is already stored: in slop-bot, a `Tell` whose message is already in the database. `Close` still answers a queued durable event with `ErrDropped`. **That is safe only because the owner replays it from its store on restart:** the store, not the actor, is what remembers it. An event that isn't stored somewhere shouldn't be marked durable.
 
 ### Work, scope and Close
 
@@ -240,7 +241,6 @@ The design above was silent on these, or, in two places, couldn't be built as wr
 - **The routing is two passes** over the result's effects: every `Replier` and `Deferrer` first, then the rest to the `Runner`. A value that is both is a `Replier`. A `Deferrer` naming an unknown or answered call is ignored. A reply in the same `Fire` as its deferral answers the call.
 - **A durable call whose caller gives up while it's still queued** gets `ErrAbandoned`, not `ErrWithdrawn`: it will run. If it later defers, the actor posts its `Abandoned` event then.
 - **`ErrWithdrawn` and `ErrAbandoned` wrap `ctx.Err()`,** so `errors.Is(err, context.DeadlineExceeded)` works too.
-- **A withdrawn `Post`** is skipped silently. Its poster chose to give up, so it isn't `OnError`'s.
 - **`Config.Abandoned` runs on the actor's goroutine.** The caller giving up queues a note, and the actor makes the event when it takes the note. So no owner code runs on a caller's goroutine.
 - **`Inspect` is withdrawn and abandoned as a `Call` is,** and `Close` answers a queued one `ErrDropped`.
 
@@ -293,5 +293,8 @@ The review also added these, all now in the design:
 - tracked timers through `w.After`
 - a context for `Runner.Run`
 - `Publish`
+
+From the independent review of fsmactor, 2026-11-29:
+- **`Post`'s ctx bounds only the queuing.** Once `Post` returns nil, its event is never withdrawn; a `ctx` already done makes `Post` return its error and queue nothing. Withdrawal is for `Call`, whose caller is waiting. Otherwise an HTTP handler passing its request's `ctx` to `Post` would have its event silently dropped once the handler returned. `Durable` matters only for `Call` now.
 
 From slop-bot's adoption draft, 2026-11-29: after an event, the owner had nowhere to schedule its own work. Publish got no `Work`, the commit hook can't emit, and `w.After` posts to the machine, so a "carry on, save later" rewrite after a backoff would have had to be modelled in the definition. So `Config.Publish` became `Config.AfterEvent`, which also gets the `Work`, and `w.Later` was added: an owner-side timer whose function runs on the actor's goroutine between events, and posts nothing to the machine.
