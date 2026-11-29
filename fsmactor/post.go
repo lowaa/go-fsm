@@ -1,0 +1,125 @@
+package fsmactor
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/lowaa/go-fsm"
+)
+
+// PostOption tunes a Post or a Call.
+type PostOption func(*postOptions)
+
+type postOptions struct{ durable bool }
+
+// Durable marks an event whose cause is already stored, such as a message
+// queued in a database: its caller giving up doesn't withdraw it. Close
+// still drops it if it's queued, which is safe only because the owner
+// replays it from its store on restart.
+func Durable() PostOption { return func(o *postOptions) { o.durable = true } }
+
+func (a *Actor[S, K, E, C, F]) envelope(ctx context.Context, ev E, opts []PostOption) *envelope[E] {
+	var o postOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+	return &envelope[E]{ev: ev, ctx: ctx, durable: o.durable}
+}
+
+// Post queues ev, and returns without waiting for it. If ctx is done before
+// the actor begins it, it is withdrawn, unless it's Durable. Its error, if
+// any, goes to Config.OnError. Post fails with ErrClosed after Close, and
+// with ErrMailboxFull when a bounded mailbox is full.
+func (a *Actor[S, K, E, C, F]) Post(ctx context.Context, ev E, opts ...PostOption) error {
+	return a.mailbox.put(a.envelope(ctx, ev, opts), true)
+}
+
+// Call queues the event build makes from the call's ID, and waits for its
+// reply: by default, the event's error from Fire, with a nil value, unless a
+// Replier answers it or a Deferrer holds it back for a later microstep. ctx
+// bounds the wait. Done before the actor begins the event, the call is
+// withdrawn and returns ErrWithdrawn (unless it's Durable). Done after, the
+// event runs on, and the caller gets ErrAbandoned; if the call was deferred,
+// the actor posts Config.Abandoned's event for it.
+func (a *Actor[S, K, E, C, F]) Call(ctx context.Context, build func(id CallID) E, opts ...PostOption) (any, error) {
+	q, err := a.send(ctx, build, opts)
+	if err != nil {
+		return nil, err
+	}
+	return q.wait(ctx)
+}
+
+// queuedCall is a call whose event is in the mailbox.
+type queuedCall[E any] struct {
+	calls   *calls
+	env     *envelope[E]
+	replies <-chan reply
+}
+
+func (a *Actor[S, K, E, C, F]) send(ctx context.Context, build func(id CallID) E, opts []PostOption) (*queuedCall[E], error) {
+	id, replies := a.calls.add()
+	env := a.envelope(ctx, build(id), opts)
+	env.call = id
+	if err := a.mailbox.put(env, true); err != nil {
+		a.calls.remove(id)
+		return nil, err
+	}
+	return &queuedCall[E]{calls: a.calls, env: env, replies: replies}, nil
+}
+
+func (q *queuedCall[E]) wait(ctx context.Context) (any, error) {
+	select {
+	case r := <-q.replies:
+		return r.value, r.err
+	case <-ctx.Done():
+	}
+	id := q.env.call
+	if q.env.withdraw() {
+		q.calls.remove(id)
+		return nil, fmt.Errorf("%w: %w", ErrWithdrawn, ctx.Err())
+	}
+	if !q.calls.giveUp(id) {
+		// Answered as the caller gave up: the reply is there to take.
+		r := <-q.replies
+		return r.value, r.err
+	}
+	return nil, fmt.Errorf("%w: %w", ErrAbandoned, ctx.Err())
+}
+
+// Inspect runs fn on the actor's goroutine, between events: for tests and
+// rare queries, as Publish is for status. It queues like an event, so it
+// waits behind events held for a retry. fn must not keep or change c. ctx
+// withdraws it as it does a Call.
+func (a *Actor[S, K, E, C, F]) Inspect(ctx context.Context, fn func(v fsm.View[S], c C)) error {
+	env, err := a.sendInspect(ctx, fn)
+	if err != nil {
+		return err
+	}
+	return waitInspect(ctx, env)
+}
+
+func (a *Actor[S, K, E, C, F]) sendInspect(ctx context.Context, fn func(v fsm.View[S], c C)) (*envelope[E], error) {
+	env := &envelope[E]{ctx: ctx, inspected: make(chan error, 1)}
+	env.inspect = func() { fn(a.m, a.m.Context()) }
+	if err := a.mailbox.put(env, true); err != nil {
+		return nil, err
+	}
+	return env, nil
+}
+
+func waitInspect[E any](ctx context.Context, env *envelope[E]) error {
+	select {
+	case err := <-env.inspected:
+		return err
+	case <-ctx.Done():
+	}
+	if env.withdraw() {
+		return fmt.Errorf("%w: %w", ErrWithdrawn, ctx.Err())
+	}
+	select {
+	case err := <-env.inspected:
+		return err
+	default:
+	}
+	return fmt.Errorf("%w: %w", ErrAbandoned, ctx.Err())
+}

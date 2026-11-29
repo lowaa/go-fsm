@@ -1,0 +1,209 @@
+package fsmactor
+
+import (
+	"context"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/lowaa/go-fsm"
+)
+
+func TestCallDefaultReply(t *testing.T) {
+	r := newRig(t).run()
+
+	v, err := r.a.Call(context.Background(), callOf(kNote, "a"))
+	require.NoError(t, err)
+	assert.Nil(t, v)
+
+	// The default reply is the event's error from Fire.
+	_, err = r.a.Call(context.Background(), callOf(kFail, ""))
+	require.ErrorIs(t, err, fsm.ErrUnhandled)
+	r.committed("a")
+}
+
+func TestCallExplicitReply(t *testing.T) {
+	r := newRig(t).run()
+
+	v, err := r.a.Call(context.Background(), callOf(kAsk, "x"))
+	require.NoError(t, err)
+	assert.Equal(t, "re:x", v)
+
+	_, err = r.a.Call(context.Background(), callOf(kAsk, "boom"))
+	require.ErrorIs(t, err, errAsk)
+	assert.Zero(t, r.openCalls(), "answered calls are forgotten")
+}
+
+func TestReplyForUnknownCallIsDiscarded(t *testing.T) {
+	r := newRig(t).run()
+	r.post(event{k: kAsk, id: 999, arg: "nobody"})
+	r.sync()
+	assert.Zero(t, r.openCalls())
+}
+
+// A Deferrer holds the default reply back until a later microstep's Replier.
+func TestDeferredReply(t *testing.T) {
+	r := newRig(t).run()
+
+	res := r.call(context.Background(), callOf(kBegin, ""))
+	r.next()
+	r.sync()
+	none(t, res, "reply before the finish")
+
+	r.post(event{k: kFinish, arg: "done"})
+	got := recv(t, res, "deferred reply")
+	require.NoError(t, got.err)
+	assert.Equal(t, "done", got.value)
+}
+
+// A caller who gives up before the actor begins the event withdraws it: it
+// never runs.
+func TestWithdrawnBeforeBegin(t *testing.T) {
+	r := newRig(t).run()
+	r.block()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	res := r.call(ctx, callOf(kNote, "withdrawn call"))
+	require.NoError(t, r.a.Post(ctx, note("withdrawn post")))
+	r.post(note("kept"))
+	cancel()
+	got := recv(t, res, "withdrawn call")
+	require.ErrorIs(t, got.err, ErrWithdrawn)
+	require.ErrorIs(t, got.err, context.Canceled)
+	assert.NotErrorIs(t, got.err, ErrAbandoned)
+
+	r.unblock()
+	r.sync()
+	r.committed("kept")
+	assert.Zero(t, r.openCalls())
+}
+
+// A durable event is handled although its caller gave up: its cause is
+// already stored.
+func TestDurableIsNotWithdrawn(t *testing.T) {
+	r := newRig(t).run()
+	r.block()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	require.NoError(t, r.a.Post(ctx, note("durable post"), Durable()))
+	res := r.call(ctx, callOf(kNote, "durable call"), Durable())
+	cancel()
+	got := recv(t, res, "abandoned durable call")
+	require.ErrorIs(t, got.err, ErrAbandoned)
+	assert.NotErrorIs(t, got.err, ErrWithdrawn)
+
+	r.unblock()
+	r.sync()
+	r.committed("durable post", "durable call")
+	assert.Zero(t, r.openCalls())
+}
+
+// Once begun, the event runs on: the caller gets ErrAbandoned, and the
+// reply that comes later is discarded.
+func TestGiveUpAfterBegin(t *testing.T) {
+	r := newRig(t).run()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	res := r.call(ctx, callOf(kBlock, ""))
+	recv(t, r.runner.blocked, "block")
+	cancel()
+	got := recv(t, res, "abandoned call")
+	require.ErrorIs(t, got.err, ErrAbandoned)
+	require.ErrorIs(t, got.err, context.Canceled)
+	assert.NotErrorIs(t, got.err, ErrWithdrawn)
+
+	r.unblock()
+	r.sync()
+	assert.Zero(t, r.openCalls())
+}
+
+func TestLateReplyIsDiscarded(t *testing.T) {
+	r := newRig(t).run()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	res := r.call(ctx, callOf(kBegin, ""))
+	r.next()
+	cancel()
+	require.ErrorIs(t, recv(t, res, "abandoned call").err, ErrAbandoned)
+
+	r.post(event{k: kFinish, arg: "late"})
+	assert.Equal(t, []st{idle}, r.next().config)
+	assert.Zero(t, r.openCalls())
+}
+
+// A deferred call whose caller gives up reaches the machine, as the event
+// Config.Abandoned makes.
+func TestAbandonedDeferredCallPostsItsEvent(t *testing.T) {
+	r := newRig(t, withAbandoned(quitOnAbandon)).run()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	res := r.call(ctx, callOf(kBegin, ""))
+	assert.Equal(t, []st{busy}, r.next().config)
+	cancel()
+	require.ErrorIs(t, recv(t, res, "abandoned call").err, ErrAbandoned)
+
+	s := r.next()
+	assert.Equal(t, []st{idle}, s.config)
+	assert.Equal(t, []string{"quit:1"}, s.log)
+	assert.Zero(t, r.openCalls())
+}
+
+// The caller can give up first, while a durable call is still queued: the
+// actor tells the machine once the event defers.
+func TestAbandonedBeforeTheDeferral(t *testing.T) {
+	r := newRig(t, withAbandoned(quitOnAbandon)).run()
+	r.block()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	res := r.call(ctx, callOf(kBegin, ""), Durable())
+	cancel()
+	require.ErrorIs(t, recv(t, res, "abandoned call").err, ErrAbandoned)
+
+	r.unblock()
+	r.next() // the block
+	assert.Equal(t, []st{busy}, r.next().config)
+	s := r.next()
+	assert.Equal(t, []st{idle}, s.config)
+	assert.Equal(t, []string{"quit:1"}, s.log)
+}
+
+func TestAbandonedCanDeclineToPost(t *testing.T) {
+	r := newRig(t, withAbandoned(func(CallID) (event, bool) { return event{}, false })).run()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	res := r.call(ctx, callOf(kBegin, ""))
+	r.next()
+	cancel()
+	require.ErrorIs(t, recv(t, res, "abandoned call").err, ErrAbandoned)
+
+	r.sync()
+	none(t, r.published, "publish")
+	require.NoError(t, r.a.Inspect(context.Background(), func(v fsm.View[st], _ *tctx) {
+		assert.Equal(t, []st{busy}, v.Configuration())
+	}))
+}
+
+func TestInspectWithdrawnAndAbandoned(t *testing.T) {
+	r := newRig(t).run()
+	r.block()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := r.inspect(ctx, func(fsm.View[st], *tctx) { t.Error("withdrawn Inspect ran") })
+	cancel()
+	require.ErrorIs(t, recv(t, done, "withdrawn Inspect"), ErrWithdrawn)
+	r.unblock()
+	r.sync()
+
+	ctx, cancel = context.WithCancel(context.Background())
+	inside, release := make(chan struct{}), make(chan struct{})
+	done = r.inspect(ctx, func(fsm.View[st], *tctx) {
+		close(inside)
+		<-release
+	})
+	recv(t, inside, "Inspect running")
+	cancel()
+	require.ErrorIs(t, recv(t, done, "abandoned Inspect"), ErrAbandoned)
+	close(release)
+	r.sync()
+}

@@ -1,0 +1,157 @@
+package fsmactor
+
+import "sync"
+
+// CallID names a call, so the event it builds carries it, and a later
+// microstep can answer it. The zero CallID is never a call's.
+type CallID uint64
+
+// Replier is an effect that answers a call. The actor routes it to the caller
+// waiting on id, and doesn't give it to the Runner. A reply for an id that is
+// unknown, or already answered, is discarded.
+type Replier interface {
+	Reply() (id CallID, value any, err error)
+}
+
+// Deferrer is an effect saying the reply to a call will come later, from
+// another microstep's Replier: the call's default reply is held back. The
+// actor doesn't give it to the Runner.
+type Deferrer interface {
+	Defer() CallID
+}
+
+type reply struct {
+	value any
+	err   error
+}
+
+// openCall is a call no one has answered yet.
+type openCall struct {
+	// replies has room for the one answer, so whoever answers never waits
+	// for the caller, who may have gone.
+	replies   chan reply
+	deferred  bool
+	abandoned bool
+}
+
+// calls are the open calls, by id. Everything that answers a call goes
+// through here, under one lock, so a call is answered at most once, and of
+// a deferral and its caller giving up, whichever comes second sees both.
+type calls struct {
+	mu     sync.Mutex
+	last   CallID
+	open   map[CallID]*openCall
+	closed bool
+	// abandon tells the actor that a deferred call's caller has gone. It is
+	// nil when Config.Abandoned is.
+	abandon func(CallID)
+}
+
+func newCalls(abandon func(CallID)) *calls {
+	return &calls{open: map[CallID]*openCall{}, abandon: abandon}
+}
+
+func (c *calls) add() (CallID, <-chan reply) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.last++
+	oc := &openCall{replies: make(chan reply, 1)}
+	c.open[c.last] = oc
+	return c.last, oc.replies
+}
+
+// remove forgets a call no one will answer, and reports whether it was still
+// open.
+func (c *calls) remove(id CallID) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, ok := c.open[id]
+	delete(c.open, id)
+	return ok
+}
+
+func (c *calls) answer(id CallID, value any, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.answerLocked(id, reply{value: value, err: err})
+}
+
+func (c *calls) answerLocked(id CallID, r reply) {
+	if oc, ok := c.open[id]; ok {
+		delete(c.open, id)
+		oc.replies <- r
+	}
+}
+
+// settle gives a call its default reply, unless it was deferred.
+func (c *calls) settle(id CallID, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if oc, ok := c.open[id]; ok && !oc.deferred {
+		c.answerLocked(id, reply{err: err})
+	}
+}
+
+// deferral holds back a call's default reply. After Close no reply can come,
+// so it is answered ErrDropped at once.
+func (c *calls) deferral(id CallID) {
+	c.mu.Lock()
+	oc, ok := c.open[id]
+	gone := ok && oc.abandoned && !c.closed
+	switch {
+	case !ok:
+	case c.closed:
+		c.answerLocked(id, reply{err: ErrDropped})
+	case oc.abandoned:
+		delete(c.open, id)
+	default:
+		oc.deferred = true
+	}
+	c.mu.Unlock()
+	if gone {
+		c.abandoned(id)
+	}
+}
+
+// giveUp records that a call's caller has stopped waiting. It reports false
+// when the call was answered first, so the caller takes that reply instead.
+func (c *calls) giveUp(id CallID) bool {
+	c.mu.Lock()
+	oc, ok := c.open[id]
+	gone := ok && oc.deferred
+	switch {
+	case !ok:
+		c.mu.Unlock()
+		return false
+	case gone:
+		// No reply will reach anyone, so forget it now.
+		delete(c.open, id)
+	default:
+		oc.abandoned = true
+	}
+	c.mu.Unlock()
+	if gone {
+		c.abandoned(id)
+	}
+	return true
+}
+
+func (c *calls) abandoned(id CallID) {
+	if c.abandon != nil {
+		c.abandon(id)
+	}
+}
+
+// close answers the deferred calls ErrDropped. A call that is queued is
+// answered as the mailbox is drained, and the one being handled by the
+// actor's loop when it settles.
+func (c *calls) close() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.closed = true
+	for id, oc := range c.open {
+		if oc.deferred {
+			c.answerLocked(id, reply{err: ErrDropped})
+		}
+	}
+}

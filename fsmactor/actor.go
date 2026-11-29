@@ -1,0 +1,310 @@
+// Package fsmactor runs an fsm.Machine as an actor. The machine stays pure:
+// it decides and returns effects. The actor owns everything around it: the
+// goroutine and the mailbox, callers that want an answer, the work effects
+// start and its outcomes, and shutting down. docs/fsmactor.md is the design.
+package fsmactor
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/lowaa/go-fsm"
+)
+
+// Config is what an Actor needs. Only Machine is required.
+type Config[State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.Cloner[Ctx], Effect any] struct {
+	// Machine is New'd or Restored, with its hooks set. Run starts it if it
+	// hasn't started.
+	Machine *fsm.Machine[State, Kind, Event, Ctx, Effect]
+	// Start is the event Start is given, when Run starts the machine.
+	Start Event
+	// Runner gets the effects that aren't replies or deferrals. With none,
+	// they are dropped.
+	Runner Runner[State, Event, Effect]
+	// Clock is for timers and retries: the real one by default.
+	Clock Clock
+	// Mailbox bounds the events queued by Post, Call and Inspect, which fail
+	// with ErrMailboxFull when it's reached. 0, the default, is unbounded.
+	Mailbox int
+	// Retry, if set, holds a refused commit's events, and every event behind
+	// them, and retries them in order. When nil, a refused commit is its
+	// call's reply, or OnError's for a Post.
+	Retry *RetryPolicy
+	// OnError gets a Post'ed event's error, which no caller is waiting for,
+	// on the actor's goroutine. The actor's own events, such as work
+	// outcomes, count as Post'ed.
+	OnError func(ev Event, err error)
+	// Abandoned makes the event the machine is told a deferred call's caller
+	// gave up with, so it can unwind; false posts nothing. It runs on the
+	// actor's goroutine.
+	Abandoned func(id CallID) (Event, bool)
+	// Publish runs on the actor after each event, for the owner to keep a
+	// status others read without queuing. It must not keep v or c.
+	Publish func(v fsm.View[State], c Ctx)
+}
+
+// RetryPolicy is how a refused commit is retried.
+type RetryPolicy struct {
+	// After is the wait before each retry, on the actor's clock.
+	After time.Duration
+}
+
+// Actor runs one machine. Its goroutine, Run's, is the only one that touches
+// the machine, its context and its results.
+type Actor[State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.Cloner[Ctx], Effect any] struct {
+	cfg     Config[State, Kind, Event, Ctx, Effect]
+	m       *fsm.Machine[State, Kind, Event, Ctx, Effect]
+	mailbox *mailbox[Event]
+	calls   *calls
+	work    *Work[State, Event]
+
+	mu      sync.Mutex // guards started, closed and cancel
+	started bool
+	closed  bool
+	cancel  context.CancelFunc
+}
+
+// New makes an actor. Call Run to start it.
+func New[State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.Cloner[Ctx], Effect any](cfg *Config[State, Kind, Event, Ctx, Effect]) *Actor[State, Kind, Event, Ctx, Effect] {
+	if cfg.Machine == nil {
+		panic("fsmactor: Config.Machine is required")
+	}
+	a := &Actor[State, Kind, Event, Ctx, Effect]{cfg: *cfg, m: cfg.Machine, mailbox: newMailbox[Event](cfg.Mailbox)}
+	if a.cfg.Clock == nil {
+		a.cfg.Clock = realClock{}
+	}
+	var abandon func(CallID)
+	if cfg.Abandoned != nil {
+		abandon = func(id CallID) { a.postOwn(&envelope[Event]{abandoned: id, durable: true}) }
+	}
+	a.calls = newCalls(abandon)
+	a.work = newWork[State](a.cfg.Clock, func(ev Event) { a.postOwn(own(ev)) })
+	return a
+}
+
+// postOwn queues an event of the actor's own, which after Close is dropped.
+func (a *Actor[S, K, E, C, F]) postOwn(env *envelope[E]) {
+	_ = a.mailbox.put(env, false) // only ErrClosed: the actor is gone
+}
+
+// Run is the actor's loop. It returns when ctx is done (with ctx.Err()) or
+// Close is called (with nil), and the actor is closed either way. It returns
+// an error, and closes the actor, if the machine can't be started. A Run
+// after Close starts nothing, and returns nil at once.
+func (a *Actor[S, K, E, C, F]) Run(ctx context.Context) error {
+	actx, err := a.begin(ctx)
+	if actx == nil {
+		return err
+	}
+	defer a.work.exit()
+	defer a.shutdown()
+	if err := a.start(actx); err != nil {
+		return err
+	}
+	a.loop(actx)
+	return ctx.Err()
+}
+
+// begin claims the one Run, and makes the actor's context. Close and begin
+// share a lock, so either this Run sees the Close, or the Close cancels this
+// Run's context.
+func (a *Actor[S, K, E, C, F]) begin(ctx context.Context) (context.Context, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.started {
+		return nil, errRunTwice
+	}
+	a.started = true
+	if a.closed {
+		return nil, nil
+	}
+	actx, cancel := context.WithCancel(ctx) // #nosec G118 -- kept in a.cancel, which shutdown calls on every way out of Run
+	a.cancel = cancel
+	a.work.start(actx)
+	return actx, nil
+}
+
+// start starts the machine, unless it already has, and handles the result
+// as an event's. Only an error that left it unstarted ends Run: one from a
+// raised event is OnError's, as for a Post.
+func (a *Actor[S, K, E, C, F]) start(ctx context.Context) error {
+	res, err := a.m.Start(ctx, a.cfg.Start)
+	if errors.Is(err, fsm.ErrStarted) {
+		a.publish()
+		return nil
+	}
+	if err != nil && len(res.Unprocessed) == 0 {
+		return fmt.Errorf("fsmactor: start the machine: %w", err)
+	}
+	a.settle(ctx, own(a.cfg.Start), res, err)
+	return nil
+}
+
+func (a *Actor[S, K, E, C, F]) loop(ctx context.Context) {
+	for ctx.Err() == nil {
+		if env := a.mailbox.take(); env != nil {
+			a.handle(ctx, env)
+			continue
+		}
+		select {
+		case <-a.mailbox.ready:
+		case <-ctx.Done():
+		}
+	}
+}
+
+func (a *Actor[S, K, E, C, F]) handle(ctx context.Context, env *envelope[E]) {
+	switch {
+	case !env.begin():
+		// Withdrawn: its caller has been told, or there is none.
+	case env.inspect != nil:
+		env.inspect()
+		env.inspected <- nil
+	case env.abandoned != 0:
+		if ev, ok := a.cfg.Abandoned(env.abandoned); ok {
+			a.fire(ctx, own(ev))
+		}
+	default:
+		a.fire(ctx, env)
+	}
+}
+
+func (a *Actor[S, K, E, C, F]) fire(ctx context.Context, env *envelope[E]) {
+	res, err := a.m.Fire(ctx, env.ev)
+	a.settle(ctx, env, res, err)
+}
+
+// settle does everything after the machine has handled env, in the design's
+// order: route the replies and deferrals, run the other effects, cancel the
+// scoped work of states that were exited, then give the call its default
+// reply, and publish.
+func (a *Actor[S, K, E, C, F]) settle(ctx context.Context, env *envelope[E], res *fsm.Result[E, F], err error) {
+	a.effects(ctx, res.Effects)
+	a.work.cancelExited(a.m.Is)
+	if !a.hold(env, res, err) {
+		a.answer(env, err)
+	}
+	a.publish()
+}
+
+func (a *Actor[S, K, E, C, F]) effects(ctx context.Context, effects []F) {
+	var rest []F
+	for _, f := range effects {
+		switch v := any(f).(type) {
+		case Replier:
+			id, value, err := v.Reply()
+			a.calls.answer(id, value, err)
+		case Deferrer:
+			a.calls.deferral(v.Defer())
+		default:
+			rest = append(rest, f)
+		}
+	}
+	if a.cfg.Runner == nil {
+		return
+	}
+	for _, f := range rest {
+		a.cfg.Runner.Run(ctx, f, a.work)
+	}
+}
+
+// hold is the retry after a refused commit. It reports whether it took the
+// event, which then gets its reply when it finally runs. The call goes with
+// the first event held, the one whose microstep was refused: events raised
+// before it had committed, and theirs stand.
+func (a *Actor[S, K, E, C, F]) hold(env *envelope[E], res *fsm.Result[E, F], err error) bool {
+	if a.cfg.Retry == nil || !errors.Is(err, fsm.ErrCommit) || len(res.Unprocessed) == 0 {
+		return false
+	}
+	held := make([]*envelope[E], len(res.Unprocessed))
+	for i, ev := range res.Unprocessed {
+		held[i] = own(ev)
+	}
+	held[0].call = env.call
+	if !a.mailbox.hold(held) {
+		// Closed while it ran: nothing more will be taken.
+		a.calls.answer(env.call, nil, ErrDropped)
+		return true
+	}
+	a.work.later(a.cfg.Retry.After, a.mailbox.release)
+	return true
+}
+
+// answer gives env's call its default reply, or for a Post its error to
+// OnError.
+func (a *Actor[S, K, E, C, F]) answer(env *envelope[E], err error) {
+	switch {
+	case env.call != 0:
+		a.calls.settle(env.call, err)
+	case err != nil && a.cfg.OnError != nil:
+		a.cfg.OnError(env.ev, err)
+	}
+}
+
+func (a *Actor[S, K, E, C, F]) publish() {
+	if a.cfg.Publish != nil {
+		a.cfg.Publish(a.m, a.m.Context())
+	}
+}
+
+// Close stops the actor: no more events, queued ones and open calls
+// answered ErrDropped, tracked work and timers cancelled. The event being
+// handled, if any, finishes, and its call gets its reply. Close waits for
+// every goroutine the actor started until ctx is done, then returns
+// ErrCloseTimeout with how many are still running. It is safe to call more
+// than once, from any goroutine, and before Run. Called from the actor's own
+// goroutine (a Runner, Publish), it can't see the loop return, so it waits
+// for all of ctx.
+func (a *Actor[S, K, E, C, F]) Close(ctx context.Context) error {
+	a.shutdown()
+	select {
+	case <-a.work.done:
+		return nil
+	default:
+	}
+	select {
+	case <-a.work.done:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("%w: %d goroutines still running: %w", ErrCloseTimeout, a.work.count(), ctx.Err())
+	}
+}
+
+// Done is closed when every goroutine the actor started has returned, the
+// loop included: after a Close that timed out, the owner waits on it before
+// closing what the work uses. It is never closed before Close, or before the
+// end of Run.
+func (a *Actor[S, K, E, C, F]) Done() <-chan struct{} { return a.work.done }
+
+func (a *Actor[S, K, E, C, F]) shutdown() {
+	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		return
+	}
+	a.closed = true
+	cancel := a.cancel
+	a.mu.Unlock()
+	for _, env := range a.mailbox.close() {
+		a.drop(env)
+	}
+	a.calls.close()
+	if cancel != nil {
+		cancel()
+	}
+	a.work.close()
+}
+
+// drop answers an envelope Close took from the mailbox. A Post has no one
+// waiting, and isn't given to OnError, which runs only on the actor.
+func (a *Actor[S, K, E, C, F]) drop(env *envelope[E]) {
+	switch {
+	case env.call != 0:
+		a.calls.answer(env.call, nil, ErrDropped)
+	case env.inspected != nil:
+		env.inspected <- ErrDropped
+	}
+}
