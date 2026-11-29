@@ -1,0 +1,369 @@
+package fsm
+
+import (
+	"context"
+	"fmt"
+	"maps"
+)
+
+// step is one planned microstep: what it exits and enters, the transitions
+// whose actions run, and the configuration and records it leads to.
+type step[S, K comparable, E HasKind[K], C Cloner[C], F any] struct {
+	m       *Machine[S, K, E, C, F]
+	ev      E
+	trans   []*planned[S, K, E, C, F]
+	exits   []int // in exit order: reverse document order
+	entries []int // in entry order: document order
+	next    []bool
+	records map[int][]int
+}
+
+type planned[S, K comparable, E HasKind[K], C, F any] struct {
+	t      *transition[S, K, E, C, F]
+	target int // the final target after choices; -1 for internal
+	domain int // -1 is the implicit top
+	exits  []int
+}
+
+func (m *Machine[S, K, E, C, F]) microstep(ctx context.Context, ev E, res *Result[E, F]) error {
+	sel, err := m.selectTransitions(ev)
+	if err != nil {
+		return err
+	}
+	if len(sel) == 0 {
+		if m.obs != nil {
+			m.obs.Dropped(ev, true)
+		}
+		return fmt.Errorf("%w: event kind %v in %v", ErrUnhandled, ev.Kind(), m.Configuration())
+	}
+	st, err := m.plan(ev, sel)
+	if err != nil {
+		return err
+	}
+	if st == nil { // only ignores
+		if m.obs != nil {
+			m.obs.Dropped(ev, false)
+		}
+		return nil
+	}
+	return st.execute(ctx, res)
+}
+
+// selectTransitions finds each active leaf's candidate, in document order,
+// counting a transition reached from several leaves once.
+func (m *Machine[S, K, E, C, F]) selectTransitions(ev E) ([]int, error) {
+	view := m.view(m.active)
+	seen := map[int]bool{}
+	var out []int
+	for i, on := range m.active {
+		if !on || m.def.states[i].typ != Leaf {
+			continue
+		}
+		ti, err := m.candidate(i, ev, view)
+		if err != nil {
+			return nil, err
+		}
+		if ti >= 0 && !seen[ti] {
+			seen[ti] = true
+			out = append(out, ti)
+		}
+	}
+	return m.sortByLeafOrder(out), nil
+}
+
+// sortByLeafOrder keeps candidates in document order of their sources, so
+// region order decides the order transitions run in.
+func (m *Machine[S, K, E, C, F]) sortByLeafOrder(ts []int) []int {
+	srcs := make([]int, len(ts))
+	bySrc := map[int][]int{}
+	for i, ti := range ts {
+		srcs[i] = m.def.trans[ti].from
+		bySrc[srcs[i]] = append(bySrc[srcs[i]], ti)
+	}
+	var out []int
+	done := map[int]bool{}
+	for _, s := range m.def.byOrder(srcs) {
+		if !done[s] {
+			done[s] = true
+			out = append(out, bySrc[s]...)
+		}
+	}
+	return out
+}
+
+// candidate walks up from leaf to the first state whose transitions for the
+// event's kind let one through.
+func (m *Machine[S, K, E, C, F]) candidate(leaf int, ev E, view View[S]) (int, error) {
+	for s := leaf; s >= 0; s = m.def.states[s].parent {
+		idx := m.def.byKey[stateKind[K]{state: s, kind: ev.Kind()}]
+		if len(idx) == 0 {
+			continue
+		}
+		ti, err := m.pick(s, idx, ev, view)
+		if err != nil || ti >= 0 {
+			return ti, err
+		}
+	}
+	return -1, nil
+}
+
+// pick chooses among one state's transitions for a kind: the one whose guard
+// passes, or the Else. Guards must be exclusive, so two passing is an error.
+func (m *Machine[S, K, E, C, F]) pick(s int, idx []int, ev E, view View[S]) (int, error) {
+	chosen, passing, elseT := -1, 0, -1
+	for _, i := range idx {
+		t := m.def.trans[i].spec
+		switch {
+		case t.Else:
+			elseT = i
+		case !t.When.set() || t.When.Fn(m.ctx, ev, view):
+			chosen = i
+			passing++
+		}
+	}
+	switch {
+	case passing > 1:
+		return -1, fmt.Errorf("%w: %d guards on %v for %v", ErrAmbiguous, passing, m.def.states[s].id, ev.Kind())
+	case passing == 1:
+		return chosen, nil
+	}
+	return elseT, nil
+}
+
+// plan works out the microstep for the chosen transitions: their targets
+// through choices, their domains and exit sets, conflicts, the history the
+// exits record, and what's entered. It returns nil when only ignores were
+// chosen.
+func (m *Machine[S, K, E, C, F]) plan(ev E, sel []int) (*step[S, K, E, C, F], error) {
+	view := m.view(m.active)
+	var kept []*planned[S, K, E, C, F]
+	for _, ti := range sel {
+		t := m.def.trans[ti]
+		if t.spec.Type == Ignore {
+			continue
+		}
+		var err error
+		if kept, err = m.keep(kept, m.planOne(t, ev, view)); err != nil {
+			return nil, err
+		}
+	}
+	if len(kept) == 0 {
+		return nil, nil
+	}
+	return m.build(ev, kept), nil
+}
+
+func (m *Machine[S, K, E, C, F]) planOne(t *transition[S, K, E, C, F], ev E, view View[S]) *planned[S, K, E, C, F] {
+	p := &planned[S, K, E, C, F]{t: t, target: -1, domain: -1}
+	if t.spec.Type == Internal {
+		return p
+	}
+	target := t.to
+	if target < 0 { // a reenter without To lands on its source
+		target = t.from
+	}
+	p.target = m.resolve(target, ev, view)
+	p.domain = m.domain(t, p.target)
+	for i, on := range m.active {
+		if on && (p.domain < 0 || m.def.inside(i, p.domain)) {
+			p.exits = append(p.exits, i)
+		}
+	}
+	return p
+}
+
+// resolve follows choices, trying each one's branches in order.
+func (m *Machine[S, K, E, C, F]) resolve(target int, ev E, view View[S]) int {
+	for m.def.states[target].typ == Choice {
+		for _, br := range m.def.states[target].branches {
+			if !br.when.set() || br.when.Fn(m.ctx, ev, view) {
+				target = br.to
+				break
+			}
+		}
+	}
+	return target
+}
+
+// domain is the transition's domain, as in SCXML: the source itself for a
+// local transition, else the innermost composite properly containing both
+// source and target. -1 is the implicit top.
+func (m *Machine[S, K, E, C, F]) domain(t *transition[S, K, E, C, F], target int) int {
+	d := m.def
+	if t.spec.Type != Reenter && d.states[t.from].typ == Composite && d.inside(target, t.from) {
+		return t.from
+	}
+	a := d.lca(t.from, target)
+	if a == t.from || a == target {
+		a = d.states[a].parent
+	}
+	for a >= 0 && d.states[a].typ != Composite {
+		a = d.states[a].parent
+	}
+	return a
+}
+
+// keep adds p to the transitions kept so far. Two whose exit sets overlap
+// conflict: the one whose source is inside the other's wins, and otherwise
+// it's an error.
+func (m *Machine[S, K, E, C, F]) keep(kept []*planned[S, K, E, C, F], p *planned[S, K, E, C, F]) ([]*planned[S, K, E, C, F], error) {
+	var beaten []int
+	for i, k := range kept {
+		if !overlap(k.exits, p.exits) {
+			continue
+		}
+		switch {
+		case m.def.inside(p.t.from, k.t.from):
+			beaten = append(beaten, i)
+		case m.def.inside(k.t.from, p.t.from):
+			return kept, nil
+		default:
+			return nil, fmt.Errorf("%w: %s and %s exit the same states", ErrConflict, k.t.name, p.t.name)
+		}
+	}
+	out := kept[:0:0]
+	for i, k := range kept {
+		if !containsInt(beaten, i) {
+			out = append(out, k)
+		}
+	}
+	return append(out, p), nil
+}
+
+func overlap(a, b []int) bool {
+	for _, x := range a {
+		if containsInt(b, x) {
+			return true
+		}
+	}
+	return false
+}
+
+func containsInt(xs []int, x int) bool {
+	for _, y := range xs {
+		if y == x {
+			return true
+		}
+	}
+	return false
+}
+
+// build records the history the exits write, then works out what's entered,
+// resolving history against the records just written, as SCXML does.
+func (m *Machine[S, K, E, C, F]) build(ev E, kept []*planned[S, K, E, C, F]) *step[S, K, E, C, F] {
+	exitSet := make([]bool, len(m.def.states))
+	var exits []int
+	for _, p := range kept {
+		for _, s := range p.exits {
+			if !exitSet[s] {
+				exitSet[s] = true
+				exits = append(exits, s)
+			}
+		}
+	}
+	records := m.record(exits)
+	entry := newEntry(m.def, records)
+	for _, p := range kept {
+		if p.target >= 0 {
+			entry.descend(p.target)
+			entry.ascend(p.target, p.domain)
+		}
+	}
+	base := make([]bool, len(m.active))
+	for i, on := range m.active {
+		base[i] = on && !exitSet[i]
+	}
+	ordered := m.def.byOrder(exits)
+	for i, j := 0, len(ordered)-1; i < j; i, j = i+1, j-1 {
+		ordered[i], ordered[j] = ordered[j], ordered[i]
+	}
+	return &step[S, K, E, C, F]{
+		m: m, ev: ev, trans: kept, exits: ordered,
+		entries: entry.order(), next: entry.active(base), records: records,
+	}
+}
+
+// record returns the history records after exiting exits: every composite
+// with a history state records what it had active. A deep record is the
+// active leaves below it; a shallow-only one, its active child.
+func (m *Machine[S, K, E, C, F]) record(exits []int) map[int][]int {
+	records := maps.Clone(m.records)
+	for _, c := range exits {
+		n := m.def.states[c]
+		if n.deepH < 0 && n.shallowH < 0 {
+			continue
+		}
+		var rec []int
+		for i, on := range m.active {
+			if !on || !m.def.inside(i, c) {
+				continue
+			}
+			if (n.deepH >= 0 && m.def.states[i].typ == Leaf) || (n.deepH < 0 && m.def.states[i].parent == c) {
+				rec = append(rec, i)
+			}
+		}
+		records[c] = m.def.byOrder(rec)
+	}
+	return records
+}
+
+// execute runs the step's actions on a copy of the context, commits, and only
+// then lets the move take effect.
+func (st *step[S, K, E, C, F]) execute(ctx context.Context, res *Result[E, F]) error {
+	m := st.m
+	work := m.ctx.Clone()
+	out := &outbox[S, K, E, C, F]{config: m.view(m.active)}
+	for _, s := range st.exits {
+		out.run(ctx, m.def.states[s].exit, work, st.ev)
+	}
+	for _, p := range st.trans {
+		out.effects = append(out.effects, p.t.spec.Emit...)
+		out.run(ctx, p.t.spec.Do, work, st.ev)
+	}
+	out.config = m.view(st.next)
+	for _, s := range st.entries {
+		out.run(ctx, m.def.states[s].entry, work, st.ev)
+	}
+	var from, to *Snapshot[S]
+	if m.commit != nil || m.obs != nil {
+		from, to = m.snapshot(m.active, m.records), m.snapshot(st.next, st.records)
+	}
+	if m.commit != nil {
+		c := &Commit[S, E, C]{Event: st.ev, From: from, To: to, Before: m.ctx, After: work}
+		if err := m.commit(ctx, c); err != nil {
+			return fmt.Errorf("%w: %w", ErrCommit, err)
+		}
+	}
+	m.active, m.records, m.ctx = st.next, st.records, work
+	res.Effects = append(res.Effects, out.effects...)
+	m.queue = append(m.queue, out.raised...)
+	if m.obs != nil {
+		m.obs.Microstep(st.ev, st.names(), from, to)
+	}
+	return nil
+}
+
+func (st *step[S, K, E, C, F]) names() []string {
+	out := make([]string, len(st.trans))
+	for i, p := range st.trans {
+		out[i] = p.t.name
+	}
+	return out
+}
+
+// outbox is the Out an action gets: a view of the configuration, and where
+// its raised events and effects collect until the commit.
+type outbox[S, K comparable, E HasKind[K], C Cloner[C], F any] struct {
+	*config[S, K, E, C, F]
+	effects []F
+	raised  []E
+}
+
+func (o *outbox[S, K, E, C, F]) Raise(ev E) { o.raised = append(o.raised, ev) }
+func (o *outbox[S, K, E, C, F]) Emit(f F)   { o.effects = append(o.effects, f) }
+
+func (o *outbox[S, K, E, C, F]) run(ctx context.Context, actions []Action[S, E, C, F], c C, ev E) {
+	for _, a := range actions {
+		a.Fn(ctx, c, ev, o)
+	}
+}

@@ -1,0 +1,208 @@
+// Package fsm is a typed, deterministic statechart library: hierarchical and
+// parallel states, guards, entry, exit and transition actions, choices, deep
+// and shallow history, and a commit hook that saves each move before anything
+// outside the machine sees it. docs/design.md is the full specification.
+package fsm
+
+import (
+	"context"
+	"errors"
+)
+
+// HasKind is what an event must be: transitions match on its kind.
+type HasKind[Kind comparable] interface{ Kind() Kind }
+
+// Cloner is the context's deep copy. Actions change a clone, which becomes the
+// current context only when the commit succeeds.
+type Cloner[T any] interface{ Clone() T }
+
+// View is a read-only look at a machine's configuration, for guards and
+// actions that depend on another region.
+type View[State comparable] interface {
+	// Is reports whether s, or any state inside it, is active.
+	Is(s State) bool
+	// Configuration is the active leaves, in document order.
+	Configuration() []State
+}
+
+// Out is an action's View, which can also raise events for its own machine and
+// emit effects for the owner.
+type Out[State comparable, Event, Effect any] interface {
+	View[State]
+	Raise(ev Event)
+	Emit(f Effect)
+}
+
+// Guard is a named, pure predicate. Go has no usable name for a closure, so
+// the name is what the diagram, the listing and the observer show. A zero
+// Guard means no guard.
+type Guard[State comparable, Event, Ctx any] struct {
+	Name string
+	Fn   func(c Ctx, ev Event, in View[State]) bool
+}
+
+func (g Guard[S, E, C]) set() bool { return g.Fn != nil || g.Name != "" }
+
+// Action is a named callback that changes the context and may raise events
+// and emit effects. It never does I/O: that's what effects are for.
+type Action[State comparable, Event, Ctx, Effect any] struct {
+	Name string
+	Fn   func(ctx context.Context, c Ctx, ev Event, out Out[State, Event, Effect])
+}
+
+// StateType says what a state is.
+type StateType int
+
+const (
+	Leaf StateType = iota
+	Composite
+	Parallel
+	Choice
+	DeepHistory
+	ShallowHistory
+)
+
+func (t StateType) String() string {
+	switch t {
+	case Leaf:
+		return "leaf"
+	case Composite:
+		return "composite"
+	case Parallel:
+		return "parallel"
+	case Choice:
+		return "choice"
+	case DeepHistory:
+		return "deep history"
+	case ShallowHistory:
+		return "shallow history"
+	}
+	return "unknown"
+}
+
+func (t StateType) pseudo() bool  { return t == Choice || t == DeepHistory || t == ShallowHistory }
+func (t StateType) history() bool { return t == DeepHistory || t == ShallowHistory }
+
+// TransitionType says how a transition behaves. Normal is SCXML's
+// type="internal": local when its target is inside a composite source.
+type TransitionType int
+
+const (
+	Normal TransitionType = iota
+	// Internal has no target and exits nothing: only its actions run.
+	Internal
+	// Reenter exits and re-enters its source, landing on To if set.
+	Reenter
+	// Ignore handles the event by doing nothing, which stops the search.
+	Ignore
+)
+
+func (t TransitionType) String() string {
+	switch t {
+	case Normal:
+		return "normal"
+	case Internal:
+		return "internal"
+	case Reenter:
+		return "reenter"
+	case Ignore:
+		return "ignore"
+	}
+	return "unknown"
+}
+
+// Spec is a definition as data, which Define validates and compiles.
+type Spec[State, Kind comparable, Event HasKind[Kind], Ctx, Effect any] struct {
+	Root        State
+	States      []StateSpec[State, Event, Ctx, Effect]
+	Transitions []TransitionSpec[State, Kind, Event, Ctx, Effect]
+}
+
+// StateSpec has the fields of every state type; Define reports any that don't
+// apply to the row's Type. A zero Parent means none, which only the Root may
+// have, so the state type's zero value can't name a state.
+type StateSpec[State comparable, Event, Ctx, Effect any] struct {
+	ID       State
+	Parent   State
+	Type     StateType
+	Initial  State                           // Composite
+	Default  State                           // DeepHistory, ShallowHistory
+	Branches []BranchSpec[State, Event, Ctx] // Choice
+	Entry    []Action[State, Event, Ctx, Effect]
+	Exit     []Action[State, Event, Ctx, Effect]
+	Unused   bool
+}
+
+// BranchSpec is one branch of a choice. A choice's branches are tried in
+// order; the first whose guard passes wins, and the last has no guard.
+type BranchSpec[State comparable, Event, Ctx any] struct {
+	When Guard[State, Event, Ctx]
+	To   State
+}
+
+// TransitionSpec is one transition, declared on its source state.
+type TransitionSpec[State, Kind comparable, Event HasKind[Kind], Ctx, Effect any] struct {
+	From State
+	On   Kind
+	When Guard[State, Event, Ctx]
+	Else bool
+	Type TransitionType
+	To   State
+	Do   []Action[State, Event, Ctx, Effect]
+	Emit []Effect
+}
+
+// Snapshot is everything Restore needs: the active leaves and the history
+// records, keyed by the composite they belong to.
+type Snapshot[State comparable] struct {
+	Leaves  []State
+	History map[State][]State
+}
+
+// Result is what a Start or Fire produced. It is never nil. Unprocessed holds,
+// in order, the events taken but not finished when an error stopped the run.
+type Result[Event, Effect any] struct {
+	Effects     []Effect
+	Unprocessed []Event
+}
+
+// Commit is what the commit hook saves: the move, and the context before and
+// after the microstep's actions. The hook must not keep or change the
+// contexts: After becomes the live one.
+type Commit[State comparable, Event, Ctx any] struct {
+	Event         Event
+	From, To      *Snapshot[State]
+	Before, After Ctx
+}
+
+// CommitFunc saves a move. Returning an error aborts the microstep.
+type CommitFunc[State comparable, Event, Ctx any] func(ctx context.Context, c *Commit[State, Event, Ctx]) error
+
+// Observer is told of each microstep that committed, and of each event that
+// was ignored or unhandled.
+type Observer[State comparable, Event any] interface {
+	Microstep(ev Event, transitions []string, from, to *Snapshot[State])
+	Dropped(ev Event, unhandled bool)
+}
+
+// Options tunes a machine; nil means the defaults.
+type Options[State comparable, Event any] struct {
+	// MaxChain bounds the raised events one Fire handles; default 64.
+	MaxChain int
+	Observer Observer[State, Event]
+}
+
+const defaultMaxChain = 64
+
+var (
+	ErrUnhandled       = errors.New("fsm: unhandled event")
+	ErrAmbiguous       = errors.New("fsm: more than one guard passed")
+	ErrConflict        = errors.New("fsm: conflicting transitions")
+	ErrCommit          = errors.New("fsm: commit failed")
+	ErrLivelock        = errors.New("fsm: raised-event chain too long")
+	ErrReentrant       = errors.New("fsm: Fire or Start called from inside the machine")
+	ErrInvalidSnapshot = errors.New("fsm: invalid snapshot")
+	ErrNotStarted      = errors.New("fsm: Fire before Start")
+	ErrStarted         = errors.New("fsm: already started")
+	ErrInvalidSpec     = errors.New("fsm: invalid spec")
+)

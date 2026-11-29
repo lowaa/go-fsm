@@ -1,0 +1,225 @@
+package fsm
+
+import (
+	"errors"
+	"fmt"
+	"reflect"
+	"sort"
+)
+
+// Definition is a validated, compiled Spec. It is immutable and safe to share
+// between goroutines; each Machine made from it is not.
+type Definition[State, Kind comparable, Event HasKind[Kind], Ctx Cloner[Ctx], Effect any] struct {
+	states []*node[State, Event, Ctx, Effect]
+	index  map[State]int
+	root   int
+	trans  []*transition[State, Kind, Event, Ctx, Effect]
+	// byKey lists a state's transitions for an event kind, in declaration order.
+	byKey map[stateKind[Kind]][]int
+}
+
+type stateKind[Kind comparable] struct {
+	state int
+	kind  Kind
+}
+
+// node is a compiled state. Indices into Definition.states stand in for
+// pointers, so a configuration is a plain []bool.
+type node[State comparable, Event, Ctx, Effect any] struct {
+	spec     *StateSpec[State, Event, Ctx, Effect]
+	id       State
+	typ      StateType
+	parent   int // -1 for the root
+	children []int
+	initial  int // -1 when none
+	deflt    int // -1 when none
+	branches []branch[State, Event, Ctx]
+	entry    []Action[State, Event, Ctx, Effect]
+	exit     []Action[State, Event, Ctx, Effect]
+	unused   bool
+	depth    int
+	order    int // document order: a pre-order walk, children as declared
+	deepH    int // the deep history child, -1 when none
+	shallowH int // the shallow history child, -1 when none
+}
+
+type branch[State comparable, Event, Ctx any] struct {
+	when Guard[State, Event, Ctx]
+	to   int
+}
+
+type transition[State, Kind comparable, Event HasKind[Kind], Ctx, Effect any] struct {
+	spec  *TransitionSpec[State, Kind, Event, Ctx, Effect]
+	index int
+	from  int
+	to    int // -1 when none
+	name  string
+}
+
+// Define validates spec and compiles it. Every problem found is reported, in
+// one error wrapping ErrInvalidSpec.
+func Define[State, Kind comparable, Event HasKind[Kind], Ctx Cloner[Ctx], Effect any](spec *Spec[State, Kind, Event, Ctx, Effect]) (*Definition[State, Kind, Event, Ctx, Effect], error) {
+	b := &builder[State, Kind, Event, Ctx, Effect]{
+		spec: spec,
+		def: &Definition[State, Kind, Event, Ctx, Effect]{
+			index: map[State]int{},
+			byKey: map[stateKind[Kind]][]int{},
+			root:  -1,
+		},
+	}
+	b.build()
+	if len(b.errs) > 0 {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidSpec, errors.Join(b.errs...))
+	}
+	return b.def, nil
+}
+
+// builder holds what compiling and validating share, so each check is a
+// short method.
+type builder[State, Kind comparable, Event HasKind[Kind], Ctx Cloner[Ctx], Effect any] struct {
+	spec *Spec[State, Kind, Event, Ctx, Effect]
+	def  *Definition[State, Kind, Event, Ctx, Effect]
+	errs []error
+}
+
+func (b *builder[S, K, E, C, F]) fail(format string, args ...any) {
+	b.errs = append(b.errs, fmt.Errorf(format, args...))
+}
+
+func (b *builder[S, K, E, C, F]) build() {
+	b.checkCtx()
+	b.indexStates()
+	if !b.linkParents() {
+		return // the tree is broken: later checks would only add noise
+	}
+	b.orderStates()
+	b.compileStates()
+	b.compileTransitions()
+	if len(b.errs) > 0 {
+		return
+	}
+	b.checkRoutes()
+	b.checkReachability()
+}
+
+// Actions change the context in place on a clone; with a value type every
+// change would be made to a copy and lost.
+func (b *builder[S, K, E, C, F]) checkCtx() {
+	t := reflect.TypeFor[C]()
+	if t.Kind() != reflect.Pointer {
+		b.fail("the context type %v isn't a pointer: actions' changes to it would be lost", t)
+	}
+}
+
+func (b *builder[S, K, E, C, F]) indexStates() {
+	var zero S
+	for i := range b.spec.States {
+		s := &b.spec.States[i]
+		if s.ID == zero {
+			b.fail("state %d has the zero value as its ID; start an iota enum at 1", i)
+			continue
+		}
+		if _, dup := b.def.index[s.ID]; dup {
+			b.fail("state %v is declared twice", s.ID)
+			continue
+		}
+		b.def.index[s.ID] = len(b.def.states)
+		b.def.states = append(b.def.states, &node[S, E, C, F]{
+			spec: s, id: s.ID, typ: s.Type, parent: -1, initial: -1, deflt: -1,
+			entry: s.Entry, exit: s.Exit, unused: s.Unused, deepH: -1, shallowH: -1,
+		})
+	}
+}
+
+// linkParents sets each state's parent and children, and finds the root.
+// It reports false when the tree can't be built.
+func (b *builder[S, K, E, C, F]) linkParents() bool {
+	var zero S
+	ok := true
+	for i, n := range b.def.states {
+		switch {
+		case n.spec.Parent == zero && n.id == b.spec.Root:
+			b.def.root = i
+		case n.spec.Parent == zero:
+			b.fail("state %v has no parent, and isn't the root", n.id)
+			ok = false
+		default:
+			p, found := b.def.index[n.spec.Parent]
+			if !found {
+				b.fail("state %v has an unknown parent %v", n.id, n.spec.Parent)
+				ok = false
+				continue
+			}
+			n.parent = p
+			b.def.states[p].children = append(b.def.states[p].children, i)
+		}
+	}
+	if b.def.root < 0 {
+		b.fail("the root %v isn't declared, or has a parent", b.spec.Root)
+		return false
+	}
+	return ok
+}
+
+// orderStates walks the tree from the root, setting depth and document order.
+// A state the walk never reaches is part of a cycle of parents.
+func (b *builder[S, K, E, C, F]) orderStates() {
+	seen := 0
+	var walk func(i, depth int)
+	walk = func(i, depth int) {
+		n := b.def.states[i]
+		n.depth, n.order = depth, seen
+		seen++
+		for _, c := range n.children {
+			walk(c, depth+1)
+		}
+	}
+	for _, n := range b.def.states {
+		n.order = -1
+	}
+	walk(b.def.root, 0)
+	for _, n := range b.def.states {
+		if n.order < 0 {
+			b.fail("state %v is in a cycle of parents", n.id)
+		}
+	}
+}
+
+// byOrder returns the states in document order.
+func (d *Definition[S, K, E, C, F]) byOrder(states []int) []int {
+	out := append([]int(nil), states...)
+	sort.Slice(out, func(i, j int) bool { return d.states[out[i]].order < d.states[out[j]].order })
+	return out
+}
+
+func (b *builder[S, K, E, C, F]) lookup(id S, what string, owner any) int {
+	i, ok := b.def.index[id]
+	if !ok {
+		b.fail("%v: %s %v isn't a state", owner, what, id)
+		return -1
+	}
+	return i
+}
+
+func (b *builder[S, K, E, C, F]) checkGuard(g Guard[S, E, C], owner any) {
+	if !g.set() {
+		return
+	}
+	if g.Name == "" {
+		b.fail("%v: a guard has no name", owner)
+	}
+	if g.Fn == nil {
+		b.fail("%v: guard %q has no function", owner, g.Name)
+	}
+}
+
+func (b *builder[S, K, E, C, F]) checkActions(actions []Action[S, E, C, F], owner any) {
+	for _, a := range actions {
+		if a.Name == "" {
+			b.fail("%v: an action has no name", owner)
+		}
+		if a.Fn == nil {
+			b.fail("%v: action %q has no function", owner, a.Name)
+		}
+	}
+}
