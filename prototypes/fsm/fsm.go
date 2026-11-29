@@ -100,7 +100,7 @@ type TransitionSpec[State, Kind comparable, Event HasKind[Kind], Ctx, Effect any
 	Emit []Effect
 }
 
-func Define[State, Kind comparable, Event HasKind[Kind], Ctx, Effect any](spec *Spec[State, Kind, Event, Ctx, Effect]) (*Definition[State, Kind, Event, Ctx, Effect], error) {
+func Define[State, Kind comparable, Event HasKind[Kind], Ctx Cloner[Ctx], Effect any](spec *Spec[State, Kind, Event, Ctx, Effect]) (*Definition[State, Kind, Event, Ctx, Effect], error) {
 	return &Definition[State, Kind, Event, Ctx, Effect]{}, nil
 }
 
@@ -129,9 +129,22 @@ type Observer[State comparable, Event any] interface {
 	Dropped(ev Event, unhandled bool)
 }
 
-type CommitFunc[State comparable, Event any] func(ctx context.Context, from, to *Snapshot[State], ev Event) error
+// Cloner is the context's deep copy: actions change a clone, which becomes the
+// current context only when the commit succeeds.
+type Cloner[T any] interface{ Clone() T }
 
-type Definition[State, Kind comparable, Event HasKind[Kind], Ctx, Effect any] struct{}
+// Commit is what the hook saves: the move, and the context before and after
+// the microstep's actions. The hook must not keep or change the contexts:
+// After becomes the live one.
+type Commit[State comparable, Event, Ctx any] struct {
+	Event         Event
+	From, To      *Snapshot[State]
+	Before, After Ctx
+}
+
+type CommitFunc[State comparable, Event, Ctx any] func(ctx context.Context, c *Commit[State, Event, Ctx]) error
+
+type Definition[State, Kind comparable, Event HasKind[Kind], Ctx Cloner[Ctx], Effect any] struct{}
 
 // Receivers use short type parameter names; godoc shows the declarations'.
 
@@ -146,9 +159,9 @@ func (d *Definition[S, K, E, C, F]) Restore(c C, snap *Snapshot[S], opts *Option
 func (d *Definition[S, K, E, C, F]) Mermaid() string  { return "" }
 func (d *Definition[S, K, E, C, F]) Describe() string { return "" }
 
-type Machine[State, Kind comparable, Event HasKind[Kind], Ctx, Effect any] struct{}
+type Machine[State, Kind comparable, Event HasKind[Kind], Ctx Cloner[Ctx], Effect any] struct{}
 
-func (m *Machine[S, K, E, C, F]) OnCommit(f CommitFunc[S, E]) {}
+func (m *Machine[S, K, E, C, F]) OnCommit(f CommitFunc[S, E, C]) {}
 
 // Start enters the initial configuration as a microstep of its own, with ev
 // as the event its entry actions see.
