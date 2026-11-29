@@ -47,37 +47,38 @@ func TestMachineScenarios(t *testing.T) {
 	p := testPolicy
 	p.MaxAttempts = 2
 	dial1 := []Effect{Dial{1}, StartTimer{TimerConnect, 5 * time.Second, 1}}
+	stop := func(n TimerName) StopTimer { return StopTimer{n} }
 	tests := []struct {
 		name  string
 		moves []move
 	}{
 		{"connect, heartbeat, ping, stop", []move{
 			{Start{}, Connecting, dial1},
-			{Dialled{1}, Healthy, []Effect{StartTimer{TimerHeartbeat, 10 * time.Second, 2}}},
+			{Dialled{1}, Healthy, []Effect{stop(TimerConnect), StartTimer{TimerHeartbeat, 10 * time.Second, 2}}},
 			{Timeout{TimerHeartbeat, 2}, Pinging, []Effect{
-				Ping{Seq: 1, Attempt: 1}, StartTimer{TimerPingTimeout, 3 * time.Second, 3}}},
-			{Pinged{1}, Healthy, []Effect{StartTimer{TimerHeartbeat, 10 * time.Second, 4}}},
-			{Stop{}, Stopped, []Effect{CloseConn{1, "leaving connected"}}},
+				stop(TimerHeartbeat), Ping{Seq: 1, Attempt: 1}, StartTimer{TimerPingTimeout, 3 * time.Second, 3}}},
+			{Pinged{1}, Healthy, []Effect{stop(TimerPingTimeout), StartTimer{TimerHeartbeat, 10 * time.Second, 4}}},
+			{Stop{}, Stopped, []Effect{stop(TimerHeartbeat), CloseConn{1, "leaving connected"}}},
 		}},
 		{"a failed dial waits, then dials again", []move{
 			{Start{}, Connecting, dial1},
-			{DialFailed{1, errBoom}, Waiting, []Effect{StartTimer{TimerBackoff, time.Second, 2}}},
-			{Timeout{TimerBackoff, 2}, Connecting, []Effect{Dial{2}, StartTimer{TimerConnect, 5 * time.Second, 3}}},
+			{DialFailed{1, errBoom}, Waiting, []Effect{stop(TimerConnect), StartTimer{TimerBackoff, time.Second, 2}}},
+			{Timeout{TimerBackoff, 2}, Connecting, []Effect{stop(TimerBackoff), Dial{2}, StartTimer{TimerConnect, 5 * time.Second, 3}}},
 		}},
 		{"the last attempt gives up, and Start tries again", []move{
 			{Start{}, Connecting, dial1},
-			{Timeout{TimerConnect, 1}, Waiting, []Effect{StartTimer{TimerBackoff, time.Second, 2}}},
-			{Timeout{TimerBackoff, 2}, Connecting, []Effect{Dial{2}, StartTimer{TimerConnect, 5 * time.Second, 3}}},
-			{DialFailed{2, errBoom}, GaveUp, nil},
+			{Timeout{TimerConnect, 1}, Waiting, []Effect{stop(TimerConnect), StartTimer{TimerBackoff, time.Second, 2}}},
+			{Timeout{TimerBackoff, 2}, Connecting, []Effect{stop(TimerBackoff), Dial{2}, StartTimer{TimerConnect, 5 * time.Second, 3}}},
+			{DialFailed{2, errBoom}, GaveUp, []Effect{stop(TimerConnect)}},
 			{Start{}, Connecting, []Effect{Dial{3}, StartTimer{TimerConnect, 5 * time.Second, 4}}},
 		}},
 		{"a ping failure closes the connection and retries", []move{
 			{Start{}, Connecting, dial1},
-			{Dialled{1}, Healthy, []Effect{StartTimer{TimerHeartbeat, 10 * time.Second, 2}}},
+			{Dialled{1}, Healthy, []Effect{stop(TimerConnect), StartTimer{TimerHeartbeat, 10 * time.Second, 2}}},
 			{Timeout{TimerHeartbeat, 2}, Pinging, []Effect{
-				Ping{Seq: 1, Attempt: 1}, StartTimer{TimerPingTimeout, 3 * time.Second, 3}}},
+				stop(TimerHeartbeat), Ping{Seq: 1, Attempt: 1}, StartTimer{TimerPingTimeout, 3 * time.Second, 3}}},
 			{PingFailed{1, errBoom}, Waiting, []Effect{
-				CloseConn{1, "leaving connected"}, StartTimer{TimerBackoff, time.Second, 4}}},
+				stop(TimerPingTimeout), CloseConn{1, "leaving connected"}, StartTimer{TimerBackoff, time.Second, 4}}},
 		}},
 		{"stale outcomes change nothing, but a stale connection is closed", []move{
 			{Start{}, Connecting, dial1},
@@ -91,7 +92,7 @@ func TestMachineScenarios(t *testing.T) {
 		}},
 		{"a connection that arrives after Stop is closed", []move{
 			{Start{}, Connecting, dial1},
-			{Stop{}, Stopped, nil},
+			{Stop{}, Stopped, []Effect{stop(TimerConnect)}},
 			{Dialled{1}, Stopped, []Effect{CloseConn{1, "stale"}}},
 			{Timeout{TimerConnect, 1}, Stopped, nil},
 			{Stop{}, Stopped, nil},

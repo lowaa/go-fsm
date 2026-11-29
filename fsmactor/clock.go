@@ -2,8 +2,8 @@ package fsmactor
 
 import "time"
 
-// Clock is the actor's only source of time: the timers w.After sets, and the
-// wait before a retry.
+// Clock is the actor's only source of time: the timers w.After and w.Later
+// set, and the wait before a retry.
 type Clock interface {
 	// AfterFunc calls f, on a goroutine of its own, after d. The actor holds
 	// a lock across AfterFunc, and across Stop, that f takes too. So AfterFunc

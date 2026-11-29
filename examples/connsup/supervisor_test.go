@@ -43,6 +43,7 @@ func TestHappyPath(t *testing.T) {
 	r.expect(KindDialled)
 	r.status(Status{Phase: PhaseConnected})
 	r.armed(TimerHeartbeat)
+	assert.Equal(t, []time.Duration{heartbeatT}, r.clock.Pending(), "leaving Connecting stopped its timer")
 
 	for range 2 {
 		r.advance(heartbeatT, KindTimeout)
@@ -253,8 +254,8 @@ func TestStopWhenStoppedIsIgnored(t *testing.T) {
 	r.status(Status{Phase: PhaseStopped})
 }
 
-// A timer that fires after the machine stopped it, because Stop lost the race,
-// delivers a Timeout whose Gen is out of date.
+// A Timeout whose Gen is out of date, as a timer whose Stop lost the race
+// delivers, is ignored. Delivering the first connect timer again makes one.
 func TestStaleTimeoutIsIgnored(t *testing.T) {
 	r := newRig(t, false)
 	r.start()

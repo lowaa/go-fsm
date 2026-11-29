@@ -130,17 +130,35 @@ func (w *Work[State, Event, Ctx]) GoScoped(scope State, fn func(ctx context.Cont
 func (w *Work[State, Event, Ctx]) AfterScope(scope State, fn func(ctx context.Context) (ev Event, ok bool))
 
 // After posts ev after d on the actor's clock. The timer is tracked and
-// stopped at Close. Pair it with fsm.Generations, so a timer that fires
-// after the machine has moved on is recognised as stale.
-func (w *Work[State, Event, Ctx]) After(d time.Duration, ev Event)
+// stopped at Close, and the Pending stops it sooner. Pair it with
+// fsm.Generations, so a timer that fires after the machine has moved on is
+// recognised as stale: a Stop can lose the race with the timer.
+func (w *Work[State, Event, Ctx]) After(d time.Duration, ev Event) *Pending
 
 // Later runs fn after d on the actor's clock, on the actor's goroutine
 // between events: the owner's own work, which never reaches the machine. It
 // isn't an event: no Fire, no replies, no AfterEvent. fn gets the current
 // view and context, read-only, and w to schedule more. The timer is tracked
 // and stopped at Close, and fn never begins once the loop has seen Close
-// cancel the actor's context.
-func (w *Work[State, Event, Ctx]) Later(d time.Duration, fn func(ctx context.Context, v fsm.View[State], c Ctx, w *Work[State, Event, Ctx]))
+// cancel the actor's context. The Pending stops it sooner.
+func (w *Work[State, Event, Ctx]) Later(d time.Duration, fn func(ctx context.Context, v fsm.View[State], c Ctx, w *Work[State, Event, Ctx])) *Pending
+
+// Pending is a timer After or Later armed.
+type Pending struct{ /* unexported */ }
+
+// Stop prevents the timer's call, and reports whether it did. It is false
+// when the timer has fired or begun, or the actor has closed. An After's
+// event may then be in the mailbox already, which is why the machine still
+// guards against stale timeouts. Stop is safe from any goroutine, more than
+// once, and on a nil or zero Pending, which stops nothing.
+func (p *Pending) Stop() bool
+
+// RetryPolicy is how a refused commit is retried.
+type RetryPolicy struct {
+    After  time.Duration // the wait before the first retry
+    Factor float64       // each further refusal in a row multiplies the wait; below 1 means 1: a fixed wait
+    Max    time.Duration // caps every wait, the first included; 0: no cap
+}
 
 // Reply answers a call. An effect value implementing Replier is routed to the
 // call it names and isn't given to the Runner.
@@ -188,7 +206,7 @@ The `Runner` runs on the actor's goroutine, so effects are handled in the order 
 - **`w.Go` runs work under the actor's context,** which `Close` and `Run`'s `ctx` cancel. Its outcome event is posted like any other, and dropped after `Close`.
 - **`w.GoScoped(scope, fn)`** also cancels the work's context as soon as `scope` is no longer active after a microstep. The machine's own stale-outcome guards (with `fsm.Generations`) still drop a late outcome. Cancelling stops the work itself, but not at once: the work may still be finishing when the state's exit actions have run.
 - **`w.AfterScope(scope, fn)`** is for what must come after that work: an exit action emits a cleanup effect, and the `Runner` runs it through `AfterScope`, so it starts only once the scope's work has returned. The library orders them, so owners don't need a lock shared between the work and its cleanup.
-- **`w.After(d, ev)`** is a tracked timer on the actor's clock. It's stopped at `Close`, and its event is dropped once the actor is closed.
+- **`w.After(d, ev)`** is a tracked timer on the actor's clock. It's stopped at `Close`, and its event is dropped once the actor is closed. It returns a `Pending`, whose `Stop` cancels it sooner: a state's exit action emits a stop effect, and the `Runner` stops the timer it kept. Stopping saves the timer's goroutine and the event, but can lose the race with a timer going off, so the machine's `Generations` guard is still what makes a late timeout harmless. `w.Later` returns a `Pending` too.
 - **`Close`:**
   - stops the mailbox, so `Post` and `Call` return `ErrClosed`
   - answers every queued event and open call with `ErrDropped`
@@ -203,7 +221,7 @@ The `Runner` runs on the actor's goroutine, so effects are handled in the order 
 
 ### The owner's own work
 
-`AfterEvent` also gets the `Work`, so the owner can schedule its own work after an event. `w.Later(d, fn)` is a timer on the actor's clock whose `fn` runs on the actor's goroutine, between events, rather than on a goroutine of its own, and posts nothing to the machine. Example: slop-bot's "carry on, save later" commit hook fails a write, returns nil and marks the record dirty; `AfterEvent` sees it dirty and, unless a rewrite is already armed, arms a `Later`, which rewrites it and, if that fails too, arms another with a longer backoff. A `Later` can't be cancelled, so the owner keeps an "armed" flag, or every event while the record is dirty would start another chain. Both run on the actor's goroutine, so the flag needs no lock. Neither may `Call` or `Inspect` the actor, which would wait for its own goroutine; `Post` is fine. Running on the actor keeps the rewrite ordered with the commit hook's own writes, with no lock between them, and keeps it out of the definition. `Later` and `Inspect` share one mechanism: something run on the actor between events.
+`AfterEvent` also gets the `Work`, so the owner can schedule its own work after an event. `w.Later(d, fn)` is a timer on the actor's clock whose `fn` runs on the actor's goroutine, between events, rather than on a goroutine of its own, and posts nothing to the machine. Example: slop-bot's "carry on, save later" commit hook fails a write, returns nil and marks the record dirty; `AfterEvent` sees it dirty and, unless a rewrite is already armed, arms a `Later`, which rewrites it and, if that fails too, arms another with a longer backoff. The owner keeps an "armed" flag, or every event while the record is dirty would start another chain, and stops the armed `Later` once a commit has saved the record. Both run on the actor's goroutine, so the flag needs no lock. Neither may `Call` or `Inspect` the actor, which would wait for its own goroutine; `Post` is fine. Running on the actor keeps the rewrite ordered with the commit hook's own writes, with no lock between them, and keeps it out of the definition. `Later` and `Inspect` share one mechanism: something run on the actor between events.
 
 ### The mailbox
 
@@ -215,6 +233,8 @@ With `Retry` set, a `Fire` that returns `ErrCommit` doesn't fail its caller at o
 1. holds the result's unprocessed events
 2. holds every event that arrives after them, in order
 3. retries after `Retry.After`, on the injected clock
+
+Each refusal in a row waits longer, by `Retry.Factor`, up to `Retry.Max`: with `After` 1s, `Factor` 2 and `Max` 30s, the waits are 1s, 2s, 4s and so on to 30s. The wait goes back to `After` as soon as an event is handled without a refusal, so the next outage starts from the short wait again. A `Factor` below 1, the zero value included, keeps the wait fixed at `After`. `Max` caps every wait, the first included. The wait is `After` times `Factor` to the power of the refusals in a row before it, so it grows however small `After` is.
 
 A call among the held events is answered only when it finally runs. With `Retry` nil, a refused commit is the call's reply. A `Post`'s event has no one waiting, so its error goes to `OnError`, and the event is dropped.
 
@@ -323,10 +343,12 @@ From the independent review of fsmactor, 2026-11-29:
 - **`CallAs[T]`,** a generic helper over `Call` that type-asserts the reply's value (a reply with an error is that error, and any value with it is dropped), so a caller needn't, and gets `ErrReplyType`, naming both types, on a mismatch rather than a panic or a silent zero. A reply with no value, such as the default one, is `T`'s zero value. `T` is the one type argument to give; the rest are inferred from the actor.
 
 - **Documented, not changed:** an `Inspect` given up after the actor began it returns `ErrAbandoned` while `fn` may still run, so `fn` mustn't write to the caller's variables; and `AfterEvent` doesn't run after a `Later`, so a `Later` that changes the status republishes it itself.
-- **Later, not now:** a backoff for `RetryPolicy`, which today waits the same `After` before every retry.
+- **Later, not now:** a backoff for `RetryPolicy`, which waited the same `After` before every retry. v0.4 added `Factor` and `Max`.
 
 From slop-bot's adoption draft, 2026-11-29: after an event, the owner had nowhere to schedule its own work. Publish got no `Work`, the commit hook can't emit, and `w.After` posts to the machine, so a "carry on, save later" rewrite after a backoff would have had to be modelled in the definition. So `Config.Publish` became `Config.AfterEvent`, which also gets the `Work`, and `w.Later` was added: an owner-side timer whose function runs on the actor's goroutine between events, and posts nothing to the machine.
 
 From the user, 2026-11-29:
 - **Owed cleanup at Close is bounded only by `Close`'s ctx.** There's one limit, set by the caller. When it runs out, `Close` returns `ErrCloseTimeout`, the owed cleanup's context is cancelled, and `Done` says when everything has returned. A separate cleanup timeout would be a second limit that could disagree with the first.
 - **`TestRandomInterleavings` keeps its sleeps.** They only vary the interleavings; every assertion waits on channels and locks, not on time. It's kept as long as it stays fast: about 1.5s, or 3s under `-race`. It's also why `fsmactor`'s coverage varies a little between runs, so its coverage baseline isn't pruned upward from one run.
+- **Retries back off,** by `RetryPolicy.Factor` up to `Max`, starting again from `After` once an event goes through (v0.4).
+- **`After` and `Later` return a `Pending`,** whose `Stop` cancels the timer (v0.4). A stopped timer still needs the machine's stale-timeout guard, as `Stop` can lose the race.

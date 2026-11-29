@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 	"time"
 
@@ -77,8 +78,15 @@ type Handled[State comparable, Event, Ctx any] struct {
 
 // RetryPolicy is how a refused commit is retried.
 type RetryPolicy struct {
-	// After is the wait before each retry, on the actor's clock.
+	// After is the wait before the first retry, on the actor's clock, and
+	// again once an event has gone through. Below 0 means 0.
 	After time.Duration
+	// Factor multiplies the wait for each further refusal in a row, so a
+	// store that stays down is tried less and less often. Below 1, the zero
+	// value included, the wait stays fixed at After.
+	Factor float64
+	// Max caps every wait, the first included; 0 is no cap.
+	Max time.Duration
 }
 
 // Actor runs one machine. Its goroutine, Run's, is the only one that touches
@@ -89,6 +97,10 @@ type Actor[State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.Cloner[Ctx],
 	mailbox *mailbox[Event]
 	calls   *calls
 	work    *Work[State, Event, Ctx]
+	// refusals counts the refused commits in a row, for the retry's
+	// backoff: 0 once an event goes through. Only the actor's goroutine
+	// touches it.
+	refusals int
 
 	mu      sync.Mutex // guards started, closed and cancel
 	started bool
@@ -237,6 +249,9 @@ func (a *Actor[S, K, E, C, F]) settle(ctx context.Context, env *envelope[E], res
 	a.effects(ctx, res.Effects)
 	a.work.cancelExited(a.m.Is)
 	answered, retrying := a.hold(env, res, err)
+	if !retrying {
+		a.refusals = 0 // the next outage starts from Retry.After
+	}
 	a.afterEvent(ctx, &Handled[S, E, C]{Event: env.ev, Err: err, Held: retrying, Start: start})
 	if !answered {
 		a.answer(env, err)
@@ -283,8 +298,32 @@ func (a *Actor[S, K, E, C, F]) hold(env *envelope[E], res *fsm.Result[E, F], err
 		a.calls.answer(env.call, nil, ErrDropped)
 		return true, false
 	}
-	a.work.later(a.cfg.Retry.After, a.mailbox.release)
+	a.work.later(a.nextRetryWait(), a.mailbox.release)
 	return true, true
+}
+
+// nextRetryWait is the wait before this retry: After times Factor to the
+// power of the refusals in a row before it, capped at Max. It is worked out
+// from the count, not from the last wait, so a tiny After can't round down to
+// a wait that never grows.
+func (a *Actor[S, K, E, C, F]) nextRetryWait() time.Duration {
+	p := a.cfg.Retry
+	wait := float64(max(p.After, 0))
+	if p.Factor > 1 {
+		wait *= math.Pow(p.Factor, float64(a.refusals))
+	}
+	a.refusals++
+	// A float too large for a Duration converts to an arbitrary value, and
+	// float64(MaxInt64) rounds up to 2^63, itself too large: hence the
+	// strict test.
+	d := time.Duration(math.MaxInt64)
+	if wait < math.MaxInt64 {
+		d = time.Duration(wait)
+	}
+	if p.Max > 0 {
+		d = min(d, p.Max)
+	}
+	return d
 }
 
 // answer gives env's call its default reply, or for a Post its error to

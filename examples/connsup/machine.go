@@ -217,12 +217,13 @@ func startTimer(name TimerName, after func(*Context) time.Duration) actionT {
 	})
 }
 
-// stopTimer disarms the timer's generation, which makes its Timeout stale
-// whenever it comes. The timer itself still goes off: the actor's timers
-// can't be stopped, and needn't be.
+// stopTimer asks for the timer to be stopped, and disarms its generation,
+// which makes its Timeout stale if it went off before the stop: stopping saves
+// the timer, and the generation keeps a late Timeout harmless.
 func stopTimer(name TimerName) actionT {
-	return action("stop "+string(name)+" timer", func(c *Context, _ Event, _ out) {
+	return action("stop "+string(name)+" timer", func(c *Context, _ Event, o out) {
 		c.Timers.Disarm(name)
+		o.Emit(StopTimer{Name: name})
 	})
 }
 
