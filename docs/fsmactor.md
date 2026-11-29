@@ -35,42 +35,42 @@ It exists because slop-bot's agent actor (WP3 d1) hand-rolled all of this, and s
 
 ```go
 // Actor runs one machine.
-type Actor[S, K comparable, E fsm.HasKind[K], C fsm.Cloner[C], F any] struct{ /* unexported */ }
+type Actor[State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.Cloner[Ctx], Effect any] struct{ /* unexported */ }
 
-func New[S, K comparable, E fsm.HasKind[K], C fsm.Cloner[C], F any](cfg *Config[S, K, E, C, F]) *Actor[S, K, E, C, F]
+func New[State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.Cloner[Ctx], Effect any](cfg *Config[State, Kind, Event, Ctx, Effect]) *Actor[State, Kind, Event, Ctx, Effect]
 
-type Config[S, K comparable, E fsm.HasKind[K], C fsm.Cloner[C], F any] struct {
-    Machine  *fsm.Machine[S, K, E, C, F] // New'd or Restored, with its hooks set; Run starts it if it hasn't
-    Start    E                           // the event Start is given, when Run starts it
-    Runner   Runner[S, E, F]
+type Config[State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.Cloner[Ctx], Effect any] struct {
+    Machine  *fsm.Machine[State, Kind, Event, Ctx, Effect] // New'd or Restored, with its hooks set; Run starts it if it hasn't
+    Start    Event                           // the event Start is given, when Run starts it
+    Runner   Runner[State, Event, Effect]
     Clock    Clock                       // for timers and retries; the real one by default
     Mailbox  int                         // 0: unbounded (the default); else Post fails with ErrMailboxFull when full
     Retry    *RetryPolicy                // nil: a refused commit is its call's reply, or OnError's for a Post
-    OnError  func(ev E, err error)       // a Post'ed event's error, which no caller is waiting for
+    OnError  func(ev Event, err error)       // a Post'ed event's error, which no caller is waiting for
     // Abandoned makes the event the machine is told a deferred call's caller
     // gave up with, so it can unwind; false posts nothing.
-    Abandoned func(id CallID) (E, bool)
+    Abandoned func(id CallID) (Event, bool)
     // Publish runs on the actor after each event, for the owner to keep a
     // status others read without queuing. It must not keep v or c.
-    Publish func(v fsm.View[S], c C)
+    Publish func(v fsm.View[State], c Ctx)
 }
 
 // Run is the actor's loop. It returns when ctx is done or Close is called.
 func (a *Actor[...]) Run(ctx context.Context) error
 
 // Post queues ev. It fails with ErrClosed after Close.
-func (a *Actor[...]) Post(ctx context.Context, ev E, opts ...PostOption) error
+func (a *Actor[...]) Post(ctx context.Context, ev Event, opts ...PostOption) error
 
 // Call queues the event make builds from the call's ID, and waits for its
 // reply. ctx bounds the wait: done before the actor begins the event, the
 // call is withdrawn (unless Durable); done after, the caller stops waiting.
-func (a *Actor[...]) Call(ctx context.Context, make func(id CallID) E, opts ...PostOption) (any, error)
+func (a *Actor[...]) Call(ctx context.Context, make func(id CallID) Event, opts ...PostOption) (any, error)
 
 func Durable() PostOption
 
 // Inspect runs fn on the actor's goroutine, between events: for tests and
 // rare queries (Publish is for status). fn must not keep or change c.
-func (a *Actor[...]) Inspect(ctx context.Context, fn func(v fsm.View[S], c C)) error
+func (a *Actor[...]) Inspect(ctx context.Context, fn func(v fsm.View[State], c Ctx)) error
 
 // Close stops the actor: no more events, queued ones and open calls answered
 // ErrDropped, tracked work and timers cancelled. It waits for them until ctx
@@ -84,29 +84,29 @@ func (a *Actor[...]) Done() <-chan struct{}
 
 // Runner gets each effect, in order, on the actor's goroutine. ctx is the
 // actor's, cancelled at Close, for a quick effect that does I/O.
-type Runner[S comparable, E, F any] interface {
-    Run(ctx context.Context, f F, w *Work[S, E])
+type Runner[State comparable, Event, Effect any] interface {
+    Run(ctx context.Context, f Effect, w *Work[State, Event])
 }
 
 // Work is how a Runner starts slow work: fn runs on a goroutine the actor
 // tracks, and the event it returns (if ok) is posted back to the actor.
-type Work[S comparable, E any] struct{ /* unexported */ }
+type Work[State comparable, Event any] struct{ /* unexported */ }
 
-func (w *Work[S, E]) Go(fn func(ctx context.Context) (ev E, ok bool))
+func (w *Work[State, Event]) Go(fn func(ctx context.Context) (ev Event, ok bool))
 // GoScoped is Go, with ctx cancelled as soon as scope is no longer active
 // after a microstep: work for a state stops when the state is left.
-func (w *Work[S, E]) GoScoped(scope S, fn func(ctx context.Context) (ev E, ok bool))
+func (w *Work[State, Event]) GoScoped(scope State, fn func(ctx context.Context) (ev Event, ok bool))
 
 // AfterScope runs fn, tracked like Go, once every piece of work GoScoped
 // started for scope has returned: cleanup that must not race that work,
 // such as removing a worktree a cancelled `git worktree add` may still be
 // making. With none running, it starts at once.
-func (w *Work[S, E]) AfterScope(scope S, fn func(ctx context.Context) (ev E, ok bool))
+func (w *Work[State, Event]) AfterScope(scope State, fn func(ctx context.Context) (ev Event, ok bool))
 
 // After posts ev after d on the actor's clock. The timer is tracked and
 // stopped at Close. Pair it with fsm.Generations, so a timer that fires
 // after the machine has moved on is recognised as stale.
-func (w *Work[S, E]) After(d time.Duration, ev E)
+func (w *Work[State, Event]) After(d time.Duration, ev Event)
 
 // Reply answers a call. An effect value implementing Replier is routed to the
 // call it names and isn't given to the Runner.
@@ -116,6 +116,8 @@ type Replier interface{ Reply() (id CallID, value any, err error) }
 // microstep: the default reply is held back.
 type Deferrer interface{ Defer() CallID }
 ```
+
+Type parameters have descriptive names in declarations, as godoc shows them, and the same names as the core's (`State`, `Kind`, `Event`, `Ctx`, `Effect`). Method receivers use short ones. The constraints are qualified (`fsm.HasKind[Kind]`), so a parameter named `Event` can't collide with them.
 
 ## Semantics
 
