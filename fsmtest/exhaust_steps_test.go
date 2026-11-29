@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/lowaa/go-fsm"
@@ -213,4 +214,42 @@ func TestTheFirstPanicReachesTheCaller(t *testing.T) {
 			Exhaust(def, &Exploration[string, ev, *tctx, string]{NewCtx: newCtx, Events: []ev{"b", "c", "d", "x"}, Workers: 8})
 		})
 	}
+}
+
+// A worker that has claimed a configuration runs it, even when another's
+// failure comes in between: held in that window until the later
+// configuration has failed, the first still runs, and its panic is the one
+// passed on.
+func TestAClaimedConfigurationRunsAfterAnotherFails(t *testing.T) {
+	failedLater := make(chan struct{})
+	panicky := func(_ context.Context, _ *tctx, _ ev, o fsm.Out[string, ev, string]) {
+		s := o.Configuration()[0]
+		if s == "C" {
+			close(failedLater)
+		}
+		panic(s)
+	}
+	def, err := fsm.Define(&fsm.Spec[string, string, ev, *tctx, string]{
+		Root: "Root",
+		States: []fsm.StateSpec[string, ev, *tctx, string]{
+			{ID: "Root", Type: fsm.Composite, Initial: "A"},
+			{ID: "A", Parent: "Root"}, {ID: "B", Parent: "Root"}, {ID: "C", Parent: "Root"},
+		},
+		Transitions: []fsm.TransitionSpec[string, string, ev, *tctx, string]{
+			{From: "A", On: "b", To: "B"}, {From: "A", On: "c", To: "C"},
+			{From: "B", On: "x", Type: fsm.Internal, Do: []tact{{Name: "panic", Fn: panicky}}},
+			{From: "C", On: "x", Type: fsm.Internal, Do: []tact{{Name: "panic", Fn: panicky}}},
+		},
+	})
+	require.NoError(t, err)
+	var once sync.Once
+	claimed = func(i int) {
+		if i == 0 && len(failedLater) == 0 { // B's, in the level [B C]
+			once.Do(func() { <-failedLater })
+		}
+	}
+	defer func() { claimed = nil }()
+	assert.PanicsWithValue(t, "B", func() {
+		Exhaust(def, &Exploration[string, ev, *tctx, string]{NewCtx: newCtx, Events: []ev{"b", "c", "x"}, Workers: 2})
+	})
 }

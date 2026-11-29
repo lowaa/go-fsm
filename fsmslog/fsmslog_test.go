@@ -222,3 +222,21 @@ func TestNotesAndLevels(t *testing.T) {
 	quiet.Dropped(&fsm.Drop[state, event]{Event: event{noKind}})
 	assert.Empty(t, buf.String())
 }
+
+// countingEvent counts the calls to Kind, which formatting a line makes.
+type countingEvent struct{ calls *int }
+
+func (e countingEvent) Kind() kind { *e.calls++; return goKind }
+
+// With its level off, the observer formats nothing at all.
+func TestALevelOffFormatsNothing(t *testing.T) {
+	calls := 0
+	ev := countingEvent{&calls}
+	var buf bytes.Buffer
+	o := fsmslog.New[state, kind, countingEvent](slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelError})))
+	o.Microstep(&fsm.Microstep[state, countingEvent]{Event: ev})
+	o.Dropped(&fsm.Drop[state, countingEvent]{Event: ev, Unhandled: true})
+	o.Dropped(&fsm.Drop[state, countingEvent]{Event: ev})
+	assert.Zero(t, calls)
+	assert.Empty(t, buf.String())
+}

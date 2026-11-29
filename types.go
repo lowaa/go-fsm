@@ -161,7 +161,7 @@ type BranchSpec[State comparable, Event, Ctx, Effect any] struct {
 // TransitionSpec is one transition, declared on its source state.
 type TransitionSpec[State, Kind comparable, Event HasKind[Kind], Ctx, Effect any] struct {
 	// Name is optional. When set, it names the transition in errors, the
-	// observer, Mermaid, Describe and Commit.Transitions; otherwise the name
+	// observer, Mermaid, Describe, Taken and Note.Transition; otherwise the name
 	// is "From --On--> To", or "From --On--> internal", "ignore" or "reenter"
 	// for a transition with no To. Names needn't be unique: a reason shared
 	// by many states' transitions, such as "crashed", is one name. They can't
@@ -268,10 +268,18 @@ type Observer[State comparable, Event any] interface {
 	Dropped(d *Drop[State, Event])
 }
 
-// Observers is an Observer that tells each of obs in turn, nil ones left
-// out, each with a copy of its own.
+// Observers is an Observer that tells each of obs in turn, each with a copy
+// of its own. Nil ones are left out; with none left it is nil, so the
+// machine has no observer to tell.
 func Observers[State comparable, Event any](obs ...Observer[State, Event]) Observer[State, Event] {
-	return observers[State, Event](slices.DeleteFunc(slices.Clone(obs), func(o Observer[State, Event]) bool { return o == nil }))
+	os := slices.DeleteFunc(slices.Clone(obs), func(o Observer[State, Event]) bool { return o == nil })
+	switch len(os) {
+	case 0:
+		return nil
+	case 1:
+		return os[0]
+	}
+	return observers[State, Event](os)
 }
 
 type observers[S comparable, E any] []Observer[S, E]

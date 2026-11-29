@@ -22,8 +22,8 @@ type Problem[State comparable, Event any] struct {
 	Kind ProblemKind
 	// Snapshot is the configuration the Event was fired in. For a seed that
 	// failed to restore it's the seed's; for Start's failure it's nil; for an
-	// invariant or step failure at Start, or at a seed, it's the
-	// configuration reached.
+	// invariant failure at Start or at a seed, or a step failure at Start,
+	// it's the configuration reached.
 	Snapshot *fsm.Snapshot[State]
 	// Event is the event fired, Start's for Start, or the zero Event for a
 	// seed.
@@ -183,7 +183,9 @@ type Exploration[State comparable, Event, Ctx, Effect any] struct {
 	// Invariant, when set, is checked on the machine Start reaches, on each
 	// seed, and after every event that succeeded, even when the
 	// configuration it reached was seen before, since its context may
-	// differ. A failure is a Problem whose Err wraps ErrInvariant.
+	// differ. A failure is a Problem whose Err wraps ErrInvariant. c is the
+	// context the exploration goes on with, so the invariant must not change
+	// it.
 	Invariant func(v fsm.View[State], c Ctx) error
 	// Step, when set, is checked after every event that succeeded, Start's
 	// included, with the event and the effects it gave: for rules about what
@@ -497,55 +499,76 @@ func (x *explorer[S, K, E, C, F]) parallel(n int, fn func(i int)) {
 		}
 		return
 	}
-	var (
-		next   atomic.Int64
-		failed atomic.Bool
-		mu     sync.Mutex
-		first  *workerFailure
-		wg     sync.WaitGroup
-	)
-	call := func(i int) (ok bool) {
-		defer func() {
-			if ok {
-				return
-			}
-			// recover is nil for a Goexit, which goes on ending this
-			// goroutine once the deferred calls are done.
-			f := &workerFailure{i: i, value: recover()}
-			f.goexit = f.value == nil
-			failed.Store(true)
-			mu.Lock()
-			if first == nil || i < first.i {
-				first = f
-			}
-			mu.Unlock()
-		}()
-		fn(i)
-		return true
-	}
+	p := &pool{n: n, fn: fn}
+	var wg sync.WaitGroup
 	for range workers {
-		wg.Go(func() {
-			// Check for a failure before claiming an index, never between
-			// claiming and running it: indices are claimed in order, so every
-			// one below a failure has been claimed, and runs, and the lowest
-			// failure is always found.
-			for !failed.Load() {
-				i := int(next.Add(1) - 1)
-				if i >= n || !call(i) {
-					return
-				}
-			}
-		})
+		wg.Go(p.work)
 	}
 	wg.Wait()
 	switch {
-	case first == nil:
-	case first.goexit:
+	case p.first == nil:
+	case p.first.goexit:
 		runtime.Goexit()
 	default:
-		panic(first.value)
+		panic(p.first.value)
 	}
 }
+
+// pool is one parallel call's workers' shared state: the next index to
+// claim, and the first failure.
+type pool struct {
+	n      int
+	fn     func(i int)
+	next   atomic.Int64
+	failed atomic.Bool
+	mu     sync.Mutex
+	first  *workerFailure
+}
+
+// work claims indices in order and runs them, until they run out or one
+// fails. It checks for a failure before claiming an index, never between
+// claiming and running it: as indices are claimed in order, every one below
+// a failure has been claimed, and runs, so the lowest failure is found.
+func (p *pool) work() {
+	for !p.failed.Load() {
+		i := int(p.next.Add(1) - 1)
+		if i >= p.n {
+			return
+		}
+		if claimed != nil {
+			claimed(i)
+		}
+		if !p.call(i) {
+			return
+		}
+	}
+}
+
+// call runs fn(i), recording a panic or a Goexit as a failure, and the
+// lowest one as the first.
+func (p *pool) call(i int) (ok bool) {
+	defer func() {
+		if ok {
+			return
+		}
+		// recover is nil for a Goexit, which goes on ending this goroutine
+		// once the deferred calls are done.
+		f := &workerFailure{i: i, value: recover()}
+		f.goexit = f.value == nil
+		p.failed.Store(true)
+		p.mu.Lock()
+		if p.first == nil || i < p.first.i {
+			p.first = f
+		}
+		p.mu.Unlock()
+	}()
+	p.fn(i)
+	return true
+}
+
+// claimed, when a test sets it, is called by a worker between claiming an
+// index and running it: the window a failure elsewhere must not cut short.
+var claimed func(i int)
 
 // workerFailure is a panic or a Goexit on a worker, to pass on.
 type workerFailure struct {
@@ -628,7 +651,7 @@ func (x *explorer[S, K, E, C, F]) enqueue(o outcome[S, C, F], src source[S, E]) 
 	if x.x.Step != nil && src.fired {
 		step := &Step[S, E, C, F]{Start: src.from == nil, From: src.from, Event: src.ev, Effects: o.effects, To: o.view, Ctx: o.ctx.Clone()}
 		if step.Start {
-			step.From = &fsm.Snapshot[S]{}
+			step.From = &fsm.Snapshot[S]{History: map[S][]S{}} // as Commit.From is
 		}
 		if err := x.x.Step(step); err != nil {
 			x.report.Problems = append(x.report.Problems, Problem[S, E]{

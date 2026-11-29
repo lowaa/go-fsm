@@ -244,3 +244,37 @@ func TestObserversTellsEach(t *testing.T) {
 	assert.Equal(t, a.dropped, b.dropped)
 	assert.Equal(t, []string{"B"}, m.Configuration())
 }
+
+// A copy of a move shares nothing with it, down to the branches, notes and
+// history records.
+func TestAMicrostepsCopySharesNothing(t *testing.T) {
+	orig := &Microstep[string, ev]{
+		Event: ev{kind: "go"},
+		From:  &Snapshot[string]{Leaves: []string{"A"}, History: map[string][]string{"P": {"x"}}},
+		To:    &Snapshot[string]{Leaves: []string{"B"}, History: map[string][]string{"P": {"y"}}},
+		Taken: []Taken[string]{{Name: "t", Branches: []string{"b1"}}},
+		Notes: []Note[string]{{Text: "n", Taken: 0}},
+	}
+	want := &Microstep[string, ev]{
+		Event: ev{kind: "go"},
+		From:  &Snapshot[string]{Leaves: []string{"A"}, History: map[string][]string{"P": {"x"}}},
+		To:    &Snapshot[string]{Leaves: []string{"B"}, History: map[string][]string{"P": {"y"}}},
+		Taken: []Taken[string]{{Name: "t", Branches: []string{"b1"}}},
+		Notes: []Note[string]{{Text: "n", Taken: 0}},
+	}
+	c := orig.clone()
+	assert.Equal(t, want, c)
+	c.From.Leaves[0], c.To.Leaves[0] = "x", "x"
+	c.From.History["P"][0], c.To.History["Q"] = "changed", []string{"x"}
+	c.Taken[0].Name, c.Taken[0].Branches[0] = "x", "x"
+	c.Notes[0].Text = "x"
+	assert.Equal(t, want, orig)
+	assert.Nil(t, (*Snapshot[string])(nil).clone())
+}
+
+func TestObserversOfNothingIsNoObserver(t *testing.T) {
+	assert.Nil(t, Observers[string, ev]())
+	assert.Nil(t, Observers[string, ev](nil, nil))
+	one := &snapObserver{}
+	assert.Same(t, one, Observers[string, ev](nil, one))
+}

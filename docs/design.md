@@ -169,8 +169,9 @@ type Result[Event, Effect any] struct {
 }
 
 // Commit is what the commit hook saves: the move, and the context before and
-// after the microstep's actions. The hook reads them and must not keep or
-// change them: After becomes the live context.
+// after the microstep's actions. The move is the hook's own copy, to keep or
+// change. The contexts aren't: the hook reads them and leaves them alone, as
+// After becomes the live context.
 type Commit[State comparable, Event, Ctx any] struct {
     Microstep[State, Event]              // the move, as the observer is told it
     Before, After Ctx
@@ -472,10 +473,10 @@ These come from slop-bot's review of the API before its first version (2026-11-2
   - the outcome of an effect the machine has since moved past
 
   It marshals to JSON with its counter, so a persisted context keeps the guarantee across a restart, and it has an `Equal` method for comparing contexts. The timer recipe below shows the use. There is no separate timer type: the library can't construct an owner's timer effects, and a generation is all a timer needs from it.
-- **Transition names.** `TransitionSpec.Name` is optional. When set, it names the transition everywhere a transition is named: in `Mermaid()`, `Describe()`, errors, the observer and `Commit.Transitions`. Otherwise it's `From --On--> To`. `Commit.Transitions` lists the names of the microstep's transitions, in the order they ran, so a hook can record a reason with each move. `Commit.Taken` has the same transitions, each with its region, source, final target and the choice branches it took, for a parallel move whose regions take transitions of the same name.
+- **Transition names.** `TransitionSpec.Name` is optional. When set, it names the transition everywhere a transition is named: in `Mermaid()`, `Describe()`, errors, the observer, `Taken` and `Note.Transition`. Otherwise it's `From --On--> To`. `Taken` lists the microstep's transitions, in the order they ran, each with its name, region, source, final target and the choice branches it took, so a hook can record a reason with each move, and tell apart a parallel move whose regions take transitions of the same name.
 - **`def.Complete(snap)`** returns a full snapshot from a partial one. Each region with no active leaf in it gets its initial entry, worked out as `Start` would but with no action run. History records are kept as given, once checked as `Restore` checks them. It errors on a snapshot it can't complete, such as two leaves in one region. `Restore` stays strict: an owner that persists only part of the configuration calls `Complete` first, so filling in is always a visible step.
 - **`def.LeafIn(snap, region)`** returns the active leaf inside `region`, for a hook that persists one region. `ok` is false when there's none, or when there's more than one, because `region` contains parallel states.
-- **`fsmslog`** is an `Observer` that logs to a `*slog.Logger`, with the logger passed in. Each microstep that committed is a line, at info unless `WithLevel` says otherwise: its event kind, transitions, and the leaves before and after. An unhandled event is a line at warn, and an ignored one at debug, each with the leaves it was dropped in. `WithAttrs` adds attributes to every line, such as an agent's id.
+- **`fsmslog`** is an `Observer` that logs to a `*slog.Logger`, with the logger passed in. Each microstep that committed is a line, at info unless `WithLevel` says otherwise: its event kind, transitions, the leaves before and after, and the notes, if any; nothing is formatted when the level is off. An unhandled event is a line at warn, and an ignored one at debug, each with the leaves it was dropped in. `WithAttrs` adds attributes to every line, such as an agent's id.
 
 - **`fsmactor`,** an optional package that runs a machine as an actor: the mailbox, `Post` and `Call` with replies, durable events, tracked and scoped effect work, `Close`, and an in-order retry after a refused commit. Its design is `docs/fsmactor.md`, and it's built.
 

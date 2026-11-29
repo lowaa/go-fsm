@@ -15,7 +15,7 @@ What each release changed. A **breaking** change says how to move to it. Before 
 - **`fsmtest.Exhaust` panics** on an `Exploration` with neither `NewCtx` nor `From`, which explored nothing before.
 
 ### Added
-- **`fsm.Observers(a, b, ...)`:** tells several observers, each a copy of its own.
+- **`fsm.Observers(a, b, ...)`:** tells several observers, each a copy of its own; with none, it's nil.
 - **`Microstep.Start`.**
 - **`Note.Taken`:** the index in `Taken` of the note's transition, or -1 for an entry or exit action.
 - **`fsmtest.Problem.Kind`:** `Fired`, `StartFailed`, `SeedFailed`, `Invariant` or `StepFailed`.

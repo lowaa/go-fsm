@@ -16,8 +16,8 @@ type postOptions struct{ durable bool }
 // Durable marks a Call's event whose cause is already stored, such as a
 // message queued in a database: its caller giving up doesn't withdraw it.
 // Close still drops it if it's queued, which is safe only because the owner
-// replays it from its store on restart. A Post is never withdrawn, so it
-// changes nothing there.
+// replays it from its store on restart. A Post's event is never withdrawn,
+// which is why Post takes no options.
 func Durable() PostOption { return func(o *postOptions) { o.durable = true } }
 
 func (a *Actor[S, K, E, C, F]) envelope(ctx context.Context, ev E, opts []PostOption) *envelope[E] {
