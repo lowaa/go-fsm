@@ -15,8 +15,9 @@ import (
 	"github.com/lowaa/go-fsm/fsmactor"
 )
 
-// Conn is a live connection. Close must not block for long: the actor calls
-// it from its own loop.
+// Conn is a live connection. Close must not block for long: Close of the
+// supervisor waits for it, as it runs once the connection's last ping has
+// returned, or as the supervisor shuts down.
 type Conn interface {
 	// Ping must return once ctx is done, with or without an answer. The
 	// supervisor cancels ctx when the ping is no longer wanted, and Close of
