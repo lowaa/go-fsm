@@ -131,7 +131,8 @@ func classify(err error) outcomeKind {
 // sleeps here only vary the timing; nothing waits on them.
 func TestRandomInterleavings(t *testing.T) {
 	// 100 runs take about two seconds, which is enough to find the races
-	// this has found; -short takes a fifth.
+	// this has found; -short takes a fifth. It is kept, sleeps and all, only
+	// while it stays this fast (docs/fsmactor.md).
 	iters := 100
 	if testing.Short() {
 		iters = 20
