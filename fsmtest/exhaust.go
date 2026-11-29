@@ -16,28 +16,63 @@ import (
 	"github.com/lowaa/go-fsm"
 )
 
-// Problem is one event that an explored configuration did not handle cleanly:
-// the configuration it was fired in, the event, and the error it gave.
-// Snapshot is nil when Start itself failed.
-//
-// A Seed that failed to restore is a Problem with the seed's Snapshot, a zero
-// Event and the Restore error. A failed Exploration.Invariant is a Problem
-// whose Err wraps ErrInvariant, whose Event is the first event found to reach
-// the configuration that breaks it, and whose Snapshot is the configuration
-// that event was fired in; for the machine Start reaches the Event is Start's,
-// and for a seed it is a zero Event, and the Snapshot is the configuration
-// reached. Each configuration that breaks it is reported once, by the first
-// event that reaches it, not again by every event that leaves it as it is.
-// A failed Exploration.Step is a Problem whose Err wraps ErrStep, for that
-// event in that configuration (the configuration reached, for Start's), with
-// the configuration it reached.
+// Problem is something an exploration found wrong. Its Kind says which, and
+// what its fields hold.
 type Problem[State comparable, Event any] struct {
+	Kind ProblemKind
+	// Snapshot is the configuration the Event was fired in. For a seed that
+	// failed to restore it's the seed's; for Start's failure it's nil; for an
+	// invariant or step failure at Start, or at a seed, it's the
+	// configuration reached.
 	Snapshot *fsm.Snapshot[State]
-	Event    Event
-	Err      error
-	// Reached is the configuration that broke the rule, for a failed
-	// Exploration.Invariant or Exploration.Step; nil otherwise.
+	// Event is the event fired, Start's for Start, or the zero Event for a
+	// seed.
+	Event Event
+	Err   error
+	// Reached is the configuration that broke the rule, for an Invariant or
+	// a Step problem; nil otherwise.
 	Reached *fsm.Snapshot[State]
+	// Seed is the index in Exploration.From of the seed whose exploration
+	// found the problem, or -1 for Start's. Each configuration is explored
+	// once, by whichever path reached it first.
+	Seed int
+}
+
+// ProblemKind says what a Problem is.
+type ProblemKind int
+
+const (
+	// Fired is an event that failed in an explored configuration: its Err
+	// wraps the engine's error, such as fsm.ErrUnhandled, or fsm.ErrCommit
+	// for a refusal by Exploration.OnCommit.
+	Fired ProblemKind = iota
+	// StartFailed is Start failing.
+	StartFailed
+	// SeedFailed is a seed that didn't restore.
+	SeedFailed
+	// Invariant is a failed Exploration.Invariant, its Err wrapping
+	// ErrInvariant. Each configuration that breaks it is reported once, by
+	// the first event found to reach it.
+	Invariant
+	// StepFailed is a failed Exploration.Step, its Err wrapping ErrStep.
+	StepFailed
+)
+
+func (k ProblemKind) String() string {
+	switch k {
+	case Fired:
+		return "fired"
+	case StartFailed:
+		return "start failed"
+	case SeedFailed:
+		return "seed failed"
+	case Invariant:
+		return "invariant"
+	case StepFailed:
+		return "step failed"
+	default:
+		return fmt.Sprintf("ProblemKind(%d)", int(k))
+	}
 }
 
 // Report is what Exhaust found.
@@ -58,6 +93,19 @@ type Report[State comparable, Event any] struct {
 	Truncated bool
 }
 
+// Unvisited is the states of reach the exploration never had active, in
+// reach's order: what AssertExhaustive fails on, for a test that reads the
+// Report itself.
+func (r *Report[State, Event]) Unvisited(reach []State) []State {
+	var out []State
+	for _, s := range reach {
+		if !slices.Contains(r.Visited, s) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 // ErrInvariant is wrapped by the Err of a Problem for an Exploration.Invariant
 // that failed, and ErrStep for an Exploration.Step, so an Allow func can tell
 // them apart. IsUnhandled accepts neither.
@@ -69,13 +117,16 @@ var (
 // Step is one event an exploration fired, and what came of it, for
 // Exploration.Step.
 type Step[State comparable, Event, Ctx, Effect any] struct {
-	// From is the configuration the event was fired in, or nil for Start.
+	// Start is set for Start's step, whose From is the empty snapshot, as a
+	// Commit's is.
+	Start bool
+	// From is the configuration the event was fired in.
 	From  *fsm.Snapshot[State]
 	Event Event
 	// Effects are what the Fire, or Start, returned, those of the events its
 	// actions raised included.
 	Effects []Effect
-	// To is the machine the step left, and Ctx its context.
+	// To is the machine the step left, and Ctx a copy of its context.
 	To  fsm.View[State]
 	Ctx Ctx
 }
@@ -138,9 +189,7 @@ type Exploration[State comparable, Event, Ctx, Effect any] struct {
 	// included, with the event and the effects it gave: for rules about what
 	// a step does rather than where it lands, such as "no step emits Finish
 	// twice". It isn't given the seeds, which no event reached. A failure is
-	// a Problem whose Err wraps ErrStep. The
-	// Step's context is the one the exploration goes on with, so the check
-	// must not change it.
+	// a Problem whose Err wraps ErrStep.
 	Step func(s *Step[State, Event, Ctx, Effect]) error
 	// OnCommit, when set, is the commit hook of every machine Exhaust makes,
 	// to run the owner's hook, such as its mapping from a commit to a stored
@@ -190,6 +239,9 @@ func Exhaust[State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.Cloner[Ctx
 		def: def, x: x, seen: map[string]bool{}, broken: map[string]bool{}, visited: map[State]bool{}, report: &Report[State, Event]{},
 		index: map[State]uint64{},
 	}
+	if x.NewCtx == nil && len(x.From) == 0 {
+		panic("fsmtest: an Exploration needs NewCtx, to start from Start, or seeds in From")
+	}
 	ex.numberStates()
 	ex.workers = x.Workers
 	if ex.workers <= 0 {
@@ -227,27 +279,26 @@ func Exhaust[State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.Cloner[Ctx
 // start queues the configuration Start reaches and the seeds, and reports
 // whether there's anything to explore.
 func (x *explorer[S, K, E, C, F]) start() bool {
-	if x.x.NewCtx != nil || len(x.x.From) == 0 {
+	if x.x.NewCtx != nil {
 		m := x.def.New(x.x.NewCtx(), x.opts)
 		m.OnCommit(x.hook)
 		res, err := m.Start(context.Background(), x.x.Start)
 		if err == nil {
-			x.enqueue(x.outcomeOf(m, res.Effects), nil, x.x.Start, true)
+			x.enqueue(x.outcomeOf(m, res.Effects), source[S, E]{ev: x.x.Start, fired: true, seed: -1})
 		} else {
-			x.report.Problems = append(x.report.Problems, Problem[S, E]{Event: x.x.Start, Err: err})
+			x.report.Problems = append(x.report.Problems, Problem[S, E]{Kind: StartFailed, Event: x.x.Start, Err: err, Seed: -1})
 			if len(x.x.From) == 0 {
 				return false
 			}
 		}
 	}
-	for _, s := range x.x.From {
+	for i, s := range x.x.From {
 		m, err := x.def.Restore(s.Ctx.Clone(), s.Snapshot, x.opts)
 		if err != nil {
-			x.report.Problems = append(x.report.Problems, Problem[S, E]{Snapshot: s.Snapshot, Err: err})
+			x.report.Problems = append(x.report.Problems, Problem[S, E]{Kind: SeedFailed, Snapshot: s.Snapshot, Err: err, Seed: i})
 			continue
 		}
-		var none E
-		x.enqueue(x.outcomeOf(m, nil), nil, none, false)
+		x.enqueue(x.outcomeOf(m, nil), source[S, E]{seed: i})
 	}
 	return true
 }
@@ -279,7 +330,11 @@ func AssertExhaustive[State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.C
 		if p.Snapshot != nil {
 			leaves = p.Snapshot.Leaves
 		}
-		t.Errorf("event %v in %v: %v", p.Event, leaves, p.Err)
+		if p.Reached != nil {
+			t.Errorf("event %v in %v, reaching %v: %v", p.Event, leaves, p.Reached.Leaves, p.Err)
+		} else {
+			t.Errorf("event %v in %v: %v", p.Event, leaves, p.Err)
+		}
 	}
 	if r.Truncated && !x.AllowTruncated {
 		ok = false
@@ -307,6 +362,13 @@ func allowed[State comparable, Event any](allow []func(Problem[State, Event]) bo
 	return false
 }
 
+// IsCheckFailure is an allow func for AssertExhaustive: it accepts the
+// problems the owner's own checks raised, an invariant, a step check or a
+// refusal by Exploration.OnCommit, for a test that asserts those elsewhere.
+func IsCheckFailure[State comparable, Event any](p Problem[State, Event]) bool {
+	return errors.Is(p.Err, ErrInvariant) || errors.Is(p.Err, ErrStep) || errors.Is(p.Err, fsm.ErrCommit)
+}
+
 // IsUnhandled is an allow func for AssertExhaustive: it accepts the problems
 // that are an ErrUnhandled.
 func IsUnhandled[State comparable, Event any](p Problem[State, Event]) bool {
@@ -317,6 +379,16 @@ func IsUnhandled[State comparable, Event any](p Problem[State, Event]) bool {
 type item[S comparable, C any] struct {
 	snap *fsm.Snapshot[S]
 	ctx  C
+	seed int // whose exploration reached it: an index in From, or -1 for Start's
+}
+
+// source is where an outcome came from: the event fired and the
+// configuration it was fired in, or Start, or a seed.
+type source[S comparable, E any] struct {
+	from  *fsm.Snapshot[S] // nil for Start and the seeds
+	ev    E
+	fired bool // by an event or Start, not a seed restored
+	seed  int
 }
 
 type explorer[S, K comparable, E fsm.HasKind[K], C fsm.Cloner[C], F any] struct {
@@ -453,8 +525,13 @@ func (x *explorer[S, K, E, C, F]) parallel(n int, fn func(i int)) {
 	}
 	for range workers {
 		wg.Go(func() {
-			for i := int(next.Add(1) - 1); i < n && !failed.Load(); i = int(next.Add(1) - 1) {
-				if !call(i) {
+			// Check for a failure before claiming an index, never between
+			// claiming and running it: indices are claimed in order, so every
+			// one below a failure has been claimed, and runs, and the lowest
+			// failure is always found.
+			for !failed.Load() {
+				i := int(next.Add(1) - 1)
+				if i >= n || !call(i) {
 					return
 				}
 			}
@@ -519,18 +596,22 @@ func (x *explorer[S, K, E, C, F]) merge(it item[S, C], w *explored[S, E, C, F]) 
 		o := w.outcomes[j]
 		switch {
 		case o.err != nil:
-			x.report.Problems = append(x.report.Problems, Problem[S, E]{Snapshot: it.snap, Event: ev, Err: o.err})
+			x.report.Problems = append(x.report.Problems, Problem[S, E]{Kind: Fired, Snapshot: it.snap, Event: ev, Err: o.err, Seed: it.seed})
 		case !o.dup:
-			x.enqueue(o, it.snap, ev, true)
+			x.enqueue(o, source[S, E]{from: it.snap, ev: ev, fired: true, seed: it.seed})
 		}
 	}
 }
 
 // enqueue checks the invariant on an outcome, and the step that reached it
 // if it was fired, then queues its configuration, unless its key was seen.
-// from is the configuration ev was fired in, or nil for Start and the seeds.
-func (x *explorer[S, K, E, C, F]) enqueue(o outcome[S, C, F], from *fsm.Snapshot[S], ev E, fired bool) {
+func (x *explorer[S, K, E, C, F]) enqueue(o outcome[S, C, F], src source[S, E]) {
 	n, k := o.snap, o.key
+	// A problem at Start or a seed is placed at the configuration reached.
+	at := src.from
+	if at == nil {
+		at = n
+	}
 	if x.x.Key != nil {
 		// The structured part of the key is self-delimiting, so appending the
 		// context's key cannot collide with another configuration's.
@@ -539,29 +620,25 @@ func (x *explorer[S, K, E, C, F]) enqueue(o outcome[S, C, F], from *fsm.Snapshot
 	if x.x.Invariant != nil && !x.broken[k] {
 		if err := x.x.Invariant(o.view, o.ctx); err != nil {
 			x.broken[k] = true
-			if from == nil {
-				from = n
-			}
 			x.report.Problems = append(x.report.Problems, Problem[S, E]{
-				Snapshot: from, Event: ev, Reached: n, Err: fmt.Errorf("%w: %w", ErrInvariant, err),
+				Kind: Invariant, Snapshot: at, Event: src.ev, Reached: n, Err: fmt.Errorf("%w: %w", ErrInvariant, err), Seed: src.seed,
 			})
 		}
 	}
-	if x.x.Step != nil && fired {
-		step := &Step[S, E, C, F]{From: from, Event: ev, Effects: o.effects, To: o.view, Ctx: o.ctx}
+	if x.x.Step != nil && src.fired {
+		step := &Step[S, E, C, F]{Start: src.from == nil, From: src.from, Event: src.ev, Effects: o.effects, To: o.view, Ctx: o.ctx.Clone()}
+		if step.Start {
+			step.From = &fsm.Snapshot[S]{}
+		}
 		if err := x.x.Step(step); err != nil {
-			at := from
-			if at == nil {
-				at = n
-			}
 			x.report.Problems = append(x.report.Problems, Problem[S, E]{
-				Snapshot: at, Event: ev, Reached: n, Err: fmt.Errorf("%w: %w", ErrStep, err),
+				Kind: StepFailed, Snapshot: at, Event: src.ev, Reached: n, Err: fmt.Errorf("%w: %w", ErrStep, err), Seed: src.seed,
 			})
 		}
 	}
 	if !x.seen[k] {
 		x.seen[k] = true
-		x.queue = append(x.queue, item[S, C]{snap: n, ctx: o.ctx})
+		x.queue = append(x.queue, item[S, C]{snap: n, ctx: o.ctx, seed: src.seed})
 	}
 }
 

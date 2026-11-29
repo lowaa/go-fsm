@@ -550,9 +550,9 @@ func (r *rig) next() status {
 	return recv(r.t, r.published, "publish")
 }
 
-func (r *rig) post(ev event, opts ...PostOption) {
+func (r *rig) post(ev event) {
 	r.t.Helper()
-	require.NoError(r.t, r.a.Post(context.Background(), ev, opts...))
+	require.NoError(r.t, r.a.Post(context.Background(), ev))
 }
 
 // sync waits until the actor has handled everything queued before it.

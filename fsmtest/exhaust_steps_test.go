@@ -68,9 +68,12 @@ func TestStepSeesEachStepsEffects(t *testing.T) {
 				NewCtx: newCtx, Events: []ev{"a", "b"}, Workers: workers,
 				Step: func(s *tstep) error {
 					from := "start"
-					if s.From != nil {
+					if s.Start {
+						assert.Empty(t, s.From.Leaves, "Start's From is empty, as a Commit's is")
+					} else {
 						from = s.From.Leaves[0]
 					}
+					s.Ctx.N = 99 // a copy: changing it changes nothing explored
 					seen = append(seen, fmt.Sprintf("%s:%s %v -> %v", from, s.Event, s.Effects, s.To.Configuration()))
 					return finishOnce(s)
 				},

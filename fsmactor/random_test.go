@@ -292,7 +292,7 @@ func (pr *probe) op(arg string) {
 	case 3:
 		_ = pr.a.Post(bg, event{k: kFinish, arg: arg, job: "c"})
 	case 4:
-		_ = pr.a.Post(ctx, note(arg), opts...)
+		_ = pr.a.Post(ctx, note(arg))
 	case 5:
 		_ = pr.a.Post(bg, event{k: kSpawn, job: "g"})
 	case 6:

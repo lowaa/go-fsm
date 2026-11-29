@@ -8,7 +8,7 @@ import (
 	"github.com/lowaa/go-fsm"
 )
 
-// PostOption tunes a Post or a Call.
+// PostOption tunes a Call.
 type PostOption func(*postOptions)
 
 type postOptions struct{ durable bool }
@@ -34,9 +34,8 @@ func (a *Actor[S, K, E, C, F]) envelope(ctx context.Context, ev E, opts []PostOp
 // its request's ctx, and the event isn't lost when the handler returns.
 // Withdrawal is for a Call, whose caller is waiting. Its error, if any, goes
 // to Config.OnError. Post fails with ErrClosed after Close, and with
-// ErrMailboxFull when a bounded mailbox is full. No PostOption changes a
-// Post: they are for Call.
-func (a *Actor[S, K, E, C, F]) Post(ctx context.Context, ev E, _ ...PostOption) error {
+// ErrMailboxFull when a bounded mailbox is full.
+func (a *Actor[S, K, E, C, F]) Post(ctx context.Context, ev E) error {
 	if err := ctx.Err(); err != nil {
 		if a.mailbox.isClosed() {
 			return ErrClosed

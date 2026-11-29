@@ -204,3 +204,21 @@ func TestNilSnapshotLogsNoLeaves(t *testing.T) {
 func TestNewNeedsALogger(t *testing.T) {
 	assert.PanicsWithValue(t, "fsmslog: New needs a logger", func() { fsmslog.New[state, kind, event](nil) })
 }
+
+// Notes are logged with their microstep, and nothing is formatted, or
+// logged, when the level is off.
+func TestNotesAndLevels(t *testing.T) {
+	var buf bytes.Buffer
+	o := fsmslog.New[state, kind, event](logger(&buf))
+	o.Microstep(&fsm.Microstep[state, event]{Event: event{goKind}, Notes: []fsm.Note[state]{{Text: "exit 3"}, {Text: "held by x"}}})
+	got := lines(t, &buf)
+	require.Len(t, got, 1)
+	assert.Equal(t, []any{"exit 3", "held by x"}, got[0]["notes"])
+
+	buf.Reset()
+	quiet := fsmslog.New[state, kind, event](slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelError})))
+	quiet.Microstep(&fsm.Microstep[state, event]{Event: event{goKind}})
+	quiet.Dropped(&fsm.Drop[state, event]{Event: event{xKind}, Unhandled: true})
+	quiet.Dropped(&fsm.Drop[state, event]{Event: event{noKind}})
+	assert.Empty(t, buf.String())
+}

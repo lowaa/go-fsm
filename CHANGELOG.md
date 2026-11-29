@@ -2,6 +2,35 @@
 
 What each release changed. A **breaking** change says how to move to it. Before 1.0, a minor release may break the API. The design behind each change is in `docs/design.md` (its Decisions) and `docs/fsmactor.md`.
 
+## Unreleased
+
+### Breaking
+- **`Observer` is told in structs:** `Microstep(m *fsm.Microstep[State, Event])` and `Dropped(d *fsm.Drop[State, Event])`. In an observer:
+  - read `m.Event`, `m.From`, `m.To`, and each `m.Taken[i].Name` where you read the old `transitions`;
+  - read `d.Event`, `d.Unhandled` and `d.In`.
+- **`Commit` embeds `Microstep`:** `c.Event`, `c.From`, `c.To`, `c.Taken` and `c.Notes` read as before, but a `Commit` literal builds them inside `Microstep: fsm.Microstep{...}`.
+- **`Commit.Transitions` is gone:** use the names in `c.Taken`.
+- **Spot Start with `c.Start`** (and `Step.Start` in `fsmtest`), not `len(c.Transitions) == 0`. `fsmtest.Step.From` is now the empty snapshot for Start, as `Commit.From` is, not nil.
+- **`fsmactor.Post(ctx, ev)` takes no options:** it ignored them. `Durable` is for `Call`.
+- **`fsmtest.Exhaust` panics** on an `Exploration` with neither `NewCtx` nor `From`, which explored nothing before.
+
+### Added
+- **`fsm.Observers(a, b, ...)`:** tells several observers, each a copy of its own.
+- **`Microstep.Start`.**
+- **`Note.Taken`:** the index in `Taken` of the note's transition, or -1 for an entry or exit action.
+- **`fsmtest.Problem.Kind`:** `Fired`, `StartFailed`, `SeedFailed`, `Invariant` or `StepFailed`.
+- **`fsmtest.Problem.Seed`:** the seed whose exploration found the problem, or -1 for Start's.
+- **`fsmtest.IsCheckFailure`:** an allow func for the owner's own checks (invariant, step, `OnCommit` refusal).
+- **`fsmtest.Report.Unvisited(reach)`.**
+- **`AssertExhaustive`'s messages** name the configuration reached.
+
+### Changed
+- **`fsmtest.Step.Ctx` is a copy,** so a check may change it.
+- **`fsmslog`** logs a microstep's notes, and formats nothing when its level is off.
+
+### Fixed
+- **`fsmtest`: with several workers, the panic or `t.FailNow` passed to the caller is always the first configuration's.** A worker could claim the first, see another's failure, and skip it.
+
 ## v0.5.1
 
 ### Fixed
