@@ -1,6 +1,8 @@
 package fsmtest
 
 import (
+	"context"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -83,4 +85,61 @@ func TestExhaustCallbacksAreNotConcurrent(t *testing.T) {
 	})
 	assert.Empty(t, r.Problems)
 	assert.Positive(t, calls)
+}
+
+// panicky has two configurations in one level, B and C, whose boom action
+// calls fail: more than one, so the workers run them.
+func panicky(t *testing.T, fail func()) *tdef {
+	t.Helper()
+	boom := []fsm.Action[string, ev, *tctx, string]{{
+		Name: "boom", Fn: func(context.Context, *tctx, ev, fsm.Out[string, ev, string]) { fail() },
+	}}
+	def, err := fsm.Define(&fsm.Spec[string, string, ev, *tctx, string]{
+		Root: "Root",
+		States: []fsm.StateSpec[string, ev, *tctx, string]{
+			{ID: "Root", Type: fsm.Composite, Initial: "A"},
+			{ID: "A", Parent: "Root"}, {ID: "B", Parent: "Root"}, {ID: "C", Parent: "Root"},
+		},
+		Transitions: []fsm.TransitionSpec[string, string, ev, *tctx, string]{
+			{From: "A", On: "go", To: "B"},
+			{From: "A", On: "go2", To: "C"},
+			{From: "A", On: "boom", Type: fsm.Ignore},
+			{From: "B", On: "boom", Type: fsm.Internal, Do: boom},
+			{From: "C", On: "boom", Type: fsm.Internal, Do: boom},
+		},
+	})
+	require.NoError(t, err)
+	return def
+}
+
+// A panic in an action reaches Exhaust's caller, as it would with one worker,
+// so recover and assert.Panics still work.
+func TestExhaustPassesOnAWorkersPanic(t *testing.T) {
+	for _, workers := range []int{1, 8} {
+		def := panicky(t, func() { panic("boom") })
+		assert.PanicsWithValue(t, "boom", func() {
+			Exhaust(def, &Exploration[string, ev, *tctx]{
+				NewCtx: newCtx, Start: ev("start"), Events: []ev{"go", "go2", "boom"}, Workers: workers,
+			})
+		}, "workers %d", workers)
+	}
+}
+
+// t.FailNow in an action ends Exhaust on the caller's goroutine, so the test
+// fails cleanly instead of carrying on with a half-explored configuration.
+func TestExhaustPassesOnAWorkersGoexit(t *testing.T) {
+	for _, workers := range []int{1, 8} {
+		returned := make(chan bool, 1)
+		ended := make(chan struct{})
+		go func() {
+			defer close(ended)
+			def := panicky(t, runtime.Goexit)
+			Exhaust(def, &Exploration[string, ev, *tctx]{
+				NewCtx: newCtx, Start: ev("start"), Events: []ev{"go", "go2", "boom"}, Workers: workers,
+			})
+			returned <- true
+		}()
+		<-ended
+		assert.Empty(t, returned, "workers %d: Exhaust returned after the Goexit", workers)
+	}
 }

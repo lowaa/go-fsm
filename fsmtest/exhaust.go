@@ -105,14 +105,21 @@ type Exploration[State comparable, Event, Ctx any] struct {
 	// Observer, when set, is given to every machine Exhaust makes, to watch
 	// each microstep. Restoring a machine runs no microsteps.
 	Observer fsm.Observer[State, Event]
-	// Workers is how many goroutines fire events at once: 0 is
-	// runtime.GOMAXPROCS(0), and 1 explores on the calling goroutine alone.
-	// The Report is the same whatever the number. With more than one, the
-	// definition's guards and actions and the context's Clone run on several
-	// goroutines at once, each on a context of its own, so they mustn't share
-	// anything mutable; and the Observer is called one call at a time, but
-	// in no fixed order. Key, EventsFor and Invariant are always called on
-	// the calling goroutine, in exploration order.
+	// Workers is how many goroutines fire events at once: 0 or less is
+	// runtime.GOMAXPROCS(0), and 1 explores on the calling goroutine alone,
+	// one configuration at a time, as Exhaust did before it had workers.
+	// The Report is the same whatever the number.
+	//
+	// With more than one, the definition's guards and actions and the
+	// context's Clone run on several goroutines at once, each on a context of
+	// its own, and the same Event value is fired in several configurations at
+	// once: none of them may change anything they share, such as a map in an
+	// event. The Observer is called one call at a time, in no fixed order. A
+	// panic or t.FailNow in a guard or action reaches the caller as it would
+	// with one worker. Key, EventsFor and Invariant are always called on the
+	// calling goroutine, each in exploration order, but a batch of
+	// configurations at a time: EventsFor for the batch, then its events,
+	// then Key and Invariant for their outcomes.
 	Workers int
 }
 
@@ -258,13 +265,23 @@ type outcome[S comparable, C any] struct {
 	ctx  C
 	view fsm.View[S]
 	err  error
+	// dup is an outcome already seen, which keeps nothing.
+	dup bool
 }
 
 // outcomeOf reads what the machine reached. It runs on the workers, which
-// share the explorer's state numbering, but only read it.
+// share the explorer's state numbering and its seen keys, but only read them:
+// the merge, which writes the keys, doesn't run while they do. An outcome
+// the merge would only drop, a configuration already seen with nothing else
+// to check, keeps nothing, so a level holds less.
 func (x *explorer[S, K, E, C, F]) outcomeOf(m *fsm.Machine[S, K, E, C, F]) outcome[S, C] {
 	n := x.normalise(m.Snapshot())
-	o := outcome[S, C]{snap: n, key: x.key(n), ctx: m.Context().Clone()}
+	o := outcome[S, C]{snap: n, key: x.key(n)}
+	if x.x.Key == nil && x.x.Invariant == nil && x.seen[o.key] {
+		o.dup = true
+		return o
+	}
+	o.ctx = m.Context().Clone()
 	if x.x.Invariant != nil {
 		o.view = m
 	}
@@ -279,24 +296,37 @@ type explored[S comparable, E, C any] struct {
 	outcomes []outcome[S, C]
 }
 
-// level explores a level of the search: the events fired on the workers,
-// then each configuration's outcomes merged in order, which is all that
-// touches the explorer's state.
+// level explores a level of the search, a batch of configurations at a
+// time: each batch's events fired on the workers, then its outcomes merged in
+// order, which is all that touches the explorer's state. With one worker a
+// batch is one configuration, as it always was; with more, batches bound how
+// many outcomes wait to be merged.
 func (x *explorer[S, K, E, C, F]) level(items []item[S, C]) {
-	work := make([]explored[S, E, C], len(items))
-	for i, it := range items {
-		work[i].events = x.x.Events
-		if x.x.EventsFor != nil {
-			work[i].events = append(slices.Clip(x.x.Events), x.x.EventsFor(it.ctx.Clone())...)
-		}
+	size := 1
+	if x.workers > 1 {
+		size = 32 * x.workers
 	}
-	x.parallel(len(items), func(i int) { x.explore(items[i], &work[i]) })
-	for i, it := range items {
-		x.merge(it, &work[i])
+	for len(items) > 0 {
+		batch := items[:min(size, len(items))]
+		items = items[len(batch):]
+		work := make([]explored[S, E, C], len(batch))
+		for i, it := range batch {
+			work[i].events = x.x.Events
+			if x.x.EventsFor != nil {
+				work[i].events = append(slices.Clip(x.x.Events), x.x.EventsFor(it.ctx.Clone())...)
+			}
+		}
+		x.parallel(len(batch), func(i int) { x.explore(batch[i], &work[i]) })
+		for i, it := range batch {
+			x.merge(it, &work[i])
+		}
 	}
 }
 
-// parallel calls fn for each of 0..n-1, on up to x.workers goroutines.
+// parallel calls fn for each of 0..n-1, on up to x.workers goroutines. A
+// panic or runtime.Goexit (t.FailNow, say) in fn is passed on to the caller,
+// for the lowest i it happened at, as if fn had run on the caller's goroutine:
+// a test still fails cleanly, and recover still works.
 func (x *explorer[S, K, E, C, F]) parallel(n int, fn func(i int)) {
 	workers := min(x.workers, n)
 	if workers <= 1 {
@@ -305,16 +335,56 @@ func (x *explorer[S, K, E, C, F]) parallel(n int, fn func(i int)) {
 		}
 		return
 	}
-	var next atomic.Int64
-	var wg sync.WaitGroup
+	var (
+		next   atomic.Int64
+		failed atomic.Bool
+		mu     sync.Mutex
+		first  *workerFailure
+		wg     sync.WaitGroup
+	)
+	call := func(i int) (ok bool) {
+		defer func() {
+			if ok {
+				return
+			}
+			// recover is nil for a Goexit, which goes on ending this
+			// goroutine once the deferred calls are done.
+			f := &workerFailure{i: i, value: recover()}
+			f.goexit = f.value == nil
+			failed.Store(true)
+			mu.Lock()
+			if first == nil || i < first.i {
+				first = f
+			}
+			mu.Unlock()
+		}()
+		fn(i)
+		return true
+	}
 	for range workers {
 		wg.Go(func() {
-			for i := int(next.Add(1) - 1); i < n; i = int(next.Add(1) - 1) {
-				fn(i)
+			for i := int(next.Add(1) - 1); i < n && !failed.Load(); i = int(next.Add(1) - 1) {
+				if !call(i) {
+					return
+				}
 			}
 		})
 	}
 	wg.Wait()
+	switch {
+	case first == nil:
+	case first.goexit:
+		runtime.Goexit()
+	default:
+		panic(first.value)
+	}
+}
+
+// workerFailure is a panic or a Goexit on a worker, to pass on.
+type workerFailure struct {
+	i      int
+	value  any
+	goexit bool
 }
 
 // explore fires each event in a machine restored to it. It runs on a worker,
@@ -355,11 +425,12 @@ func (x *explorer[S, K, E, C, F]) merge(it item[S, C], w *explored[S, E, C]) {
 	}
 	for j, ev := range w.events {
 		o := w.outcomes[j]
-		if o.err != nil {
+		switch {
+		case o.err != nil:
 			x.report.Problems = append(x.report.Problems, Problem[S, E]{Snapshot: it.snap, Event: ev, Err: o.err})
-			continue
+		case !o.dup:
+			x.enqueue(o, it.snap, ev)
 		}
-		x.enqueue(o, it.snap, ev)
 	}
 }
 
@@ -434,11 +505,21 @@ func (x *explorer[S, K, E, C, F]) numberStates() {
 	}
 }
 
+// rank is s's number. Restore checks every snapshot the explorer gives it, so
+// a state it doesn't know is a bug in the explorer.
+func (x *explorer[S, K, E, C, F]) rank(s S) uint64 {
+	r, ok := x.index[s]
+	if !ok {
+		panic(fmt.Sprintf("fsmtest: state %v isn't in the definition", s))
+	}
+	return r
+}
+
 // sortIDs copies ids in text order, so the order of a report does not depend
 // on the order the states were declared in.
 func (x *explorer[S, K, E, C, F]) sortIDs(ids []S) []S {
 	out := slices.Clone(ids)
-	slices.SortFunc(out, func(a, b S) int { return cmp.Compare(x.index[a], x.index[b]) })
+	slices.SortFunc(out, func(a, b S) int { return cmp.Compare(x.rank(a), x.rank(b)) })
 	return out
 }
 
@@ -462,7 +543,7 @@ func (x *explorer[S, K, E, C, F]) key(n *fsm.Snapshot[S]) string {
 	parents := make([]uint64, 0, len(n.History))
 	byIndex := make(map[uint64]S, len(n.History))
 	for p := range n.History {
-		i := x.index[p]
+		i := x.rank(p)
 		parents = append(parents, i)
 		byIndex[i] = p
 	}
@@ -478,7 +559,7 @@ func (x *explorer[S, K, E, C, F]) key(n *fsm.Snapshot[S]) string {
 func (x *explorer[S, K, E, C, F]) appendIDs(b []byte, ids []S) []byte {
 	b = binary.AppendUvarint(b, uint64(len(ids)))
 	for _, s := range ids {
-		b = binary.AppendUvarint(b, x.index[s])
+		b = binary.AppendUvarint(b, x.rank(s))
 	}
 	return b
 }
