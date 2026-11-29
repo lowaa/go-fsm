@@ -204,7 +204,20 @@ type Commit[State comparable, Event, Ctx any] struct {
 	Taken []Taken[State]
 	// Notes are the details the actions added with Out.Note, in the order
 	// they ran.
-	Notes []string
+	Notes []Note[State]
+}
+
+// Note is a detail an action added with Out.Note, with where it came from,
+// so a hook can pick out one region's notes.
+type Note[State comparable] struct {
+	Text string
+	// Region is the innermost region, a child of a parallel state, holding
+	// the entry or exit action's state, or the transition's source, as in
+	// Taken.Region. It is the zero value outside any parallel state.
+	Region State
+	// Transition names the transition whose action, or whose branch's
+	// action, added the note. It is empty for an entry or exit action.
+	Transition string
 }
 
 // Taken is one transition of a microstep.
@@ -226,10 +239,10 @@ type Taken[State comparable] struct {
 type CommitFunc[State comparable, Event, Ctx any] func(ctx context.Context, c *Commit[State, Event, Ctx]) error
 
 // Observer is told of each microstep that committed, and of each event that
-// was ignored or unhandled.
+// was ignored or unhandled, with the snapshot it was dropped in.
 type Observer[State comparable, Event any] interface {
 	Microstep(ev Event, transitions []string, from, to *Snapshot[State])
-	Dropped(ev Event, unhandled bool)
+	Dropped(ev Event, unhandled bool, in *Snapshot[State])
 }
 
 // Options tunes a machine; nil means the defaults.

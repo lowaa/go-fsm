@@ -35,7 +35,7 @@ func (m *Machine[S, K, E, C, F]) microstep(ctx context.Context, ev E, res *Resul
 	}
 	if len(sel) == 0 {
 		if m.obs != nil {
-			m.obs.Dropped(ev, true)
+			m.obs.Dropped(ev, true, m.Snapshot())
 		}
 		return fmt.Errorf("%w: event kind %v in %v", ErrUnhandled, ev.Kind(), m.Configuration())
 	}
@@ -45,7 +45,7 @@ func (m *Machine[S, K, E, C, F]) microstep(ctx context.Context, ev E, res *Resul
 	}
 	if st == nil { // only ignores
 		if m.obs != nil {
-			m.obs.Dropped(ev, false)
+			m.obs.Dropped(ev, false, m.Snapshot())
 		}
 		return nil
 	}
@@ -305,9 +305,11 @@ func (st *step[S, K, E, C, F]) execute(ctx context.Context, res *Result[E, F]) e
 	work := m.ctx.Clone()
 	out := &outbox[S, K, E, C, F]{config: m.view(m.active), def: m.def, exits: st.exits}
 	for _, s := range st.exits {
+		out.state, out.trans = s, nil
 		out.run(ctx, m.def.states[s].exit, work, st.ev)
 	}
 	for _, p := range st.trans {
+		out.trans = p.t
 		out.effects = append(out.effects, p.t.spec.Emit...)
 		out.run(ctx, p.t.spec.Do, work, st.ev)
 		for _, br := range p.branches {
@@ -317,6 +319,7 @@ func (st *step[S, K, E, C, F]) execute(ctx context.Context, res *Result[E, F]) e
 	}
 	out.config = m.view(st.next)
 	for _, s := range st.entries {
+		out.state, out.trans = s, nil
 		out.run(ctx, m.def.states[s].entry, work, st.ev)
 	}
 	var from, to *Snapshot[S]
@@ -377,12 +380,29 @@ type outbox[S, K comparable, E HasKind[K], C Cloner[C], F any] struct {
 	exits   []int
 	effects []F
 	raised  []E
-	notes   []string
+	notes   []Note[S]
+	// state is the state whose entry or exit actions are running, when trans
+	// is nil; trans is the transition whose actions, or whose branches', are.
+	// They say where a note came from.
+	state int
+	trans *transition[S, K, E, C, F]
 }
 
-func (o *outbox[S, K, E, C, F]) Raise(ev E)    { o.raised = append(o.raised, ev) }
-func (o *outbox[S, K, E, C, F]) Emit(f F)      { o.effects = append(o.effects, f) }
-func (o *outbox[S, K, E, C, F]) Note(s string) { o.notes = append(o.notes, s) }
+func (o *outbox[S, K, E, C, F]) Raise(ev E) { o.raised = append(o.raised, ev) }
+func (o *outbox[S, K, E, C, F]) Emit(f F)   { o.effects = append(o.effects, f) }
+func (o *outbox[S, K, E, C, F]) Note(s string) {
+	n := Note[S]{Text: s}
+	var region int
+	if o.trans != nil {
+		n.Transition, region = o.trans.name, o.trans.region
+	} else {
+		region = o.def.regionOf(o.state)
+	}
+	if region >= 0 {
+		n.Region = o.def.states[region].id
+	}
+	o.notes = append(o.notes, n)
+}
 
 func (o *outbox[S, K, E, C, F]) Exited(s S) bool {
 	i, ok := o.def.index[s]

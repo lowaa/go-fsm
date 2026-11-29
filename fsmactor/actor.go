@@ -20,7 +20,8 @@ type Config[State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.Cloner[Ctx]
 	// Machine is New'd or Restored, with its hooks set. Run starts it if it
 	// hasn't started.
 	Machine *fsm.Machine[State, Kind, Event, Ctx, Effect]
-	// Start is the event Start is given, when Run starts the machine.
+	// Start is the event Start is given, when Run starts the machine. The
+	// zero Event will do, as Start never asks its kind.
 	Start Event
 	// Runner gets the effects that aren't replies or deferrals. With none,
 	// they are dropped.

@@ -28,6 +28,8 @@ import (
 // and for a seed it is a zero Event, and the Snapshot is the configuration
 // reached. Each configuration that breaks it is reported once, by the first
 // event that reaches it, not again by every event that leaves it as it is.
+// A failed Exploration.Step is a Problem whose Err wraps ErrInvariant, for
+// that event in that configuration, with the configuration it reached.
 type Problem[State comparable, Event any] struct {
 	Snapshot *fsm.Snapshot[State]
 	Event    Event
@@ -46,11 +48,29 @@ type Report[State comparable, Event any] struct {
 	// active as a leaf or as an ancestor of one. Other ancestors are implied
 	// by the leaves.
 	Visited []State
+	// Configurations is how many configurations had their events fired,
+	// and Events how many events were fired in them, Start not included:
+	// the exploration's size.
+	Configurations, Events int
 }
 
 // ErrInvariant is wrapped by the Err of a Problem for an Exploration.Invariant
 // that failed. IsUnhandled does not accept it.
 var ErrInvariant = errors.New("fsmtest: invariant failed")
+
+// Step is one event an exploration fired, and what came of it, for
+// Exploration.Step.
+type Step[State comparable, Event, Ctx, Effect any] struct {
+	// From is the configuration the event was fired in, or nil for Start.
+	From  *fsm.Snapshot[State]
+	Event Event
+	// Effects are what the Fire, or Start, returned, those of the events its
+	// actions raised included.
+	Effects []Effect
+	// To is the machine the step left, and Ctx its context.
+	To  fsm.View[State]
+	Ctx Ctx
+}
 
 // Seed is a configuration to explore from, with the context it has.
 type Seed[State comparable, Ctx any] struct {
@@ -60,7 +80,7 @@ type Seed[State comparable, Ctx any] struct {
 
 // Exploration is what Exhaust explores from, and what AssertExhaustive
 // accepts.
-type Exploration[State comparable, Event, Ctx any] struct {
+type Exploration[State comparable, Event, Ctx, Effect any] struct {
 	// NewCtx makes the context the first machine starts with. When nil and
 	// From is set, Start is skipped and only the seeds are explored; one of
 	// the two must be set. Each
@@ -74,7 +94,8 @@ type Exploration[State comparable, Event, Ctx any] struct {
 	// so set Limit or key over a bounded summary of the context. When nil, a
 	// configuration is explored once, with the first context that reached it.
 	Key func(c Ctx) string
-	// Start is the event the first machine starts with.
+	// Start is the event the first machine starts with. The zero Event will
+	// do, as Machine.Start never asks its kind.
 	Start Event
 	// Events are fired in every configuration reached.
 	Events []Event
@@ -102,6 +123,16 @@ type Exploration[State comparable, Event, Ctx any] struct {
 	// configuration it reached was seen before, since its context may
 	// differ. A failure is a Problem whose Err wraps ErrInvariant.
 	Invariant func(v fsm.View[State], c Ctx) error
+	// Step, when set, is checked after every event that succeeded, Start's
+	// included, with the event and the effects it gave: for rules about what
+	// a step does rather than where it lands, such as "no step emits Finish
+	// twice". A failure is a Problem whose Err wraps ErrInvariant.
+	Step func(s *Step[State, Event, Ctx, Effect]) error
+	// OnCommit, when set, is the commit hook of every machine Exhaust makes,
+	// to run the owner's hook, such as its mapping from a commit to a stored
+	// row, on every explored step. An error refuses the commit, as it would
+	// in the owner, and is a Problem wrapping fsm.ErrCommit.
+	OnCommit fsm.CommitFunc[State, Event, Ctx]
 	// Observer, when set, is given to every machine Exhaust makes, to watch
 	// each microstep. Restoring a machine runs no microsteps.
 	Observer fsm.Observer[State, Event]
@@ -114,12 +145,13 @@ type Exploration[State comparable, Event, Ctx any] struct {
 	// context's Clone run on several goroutines at once, each on a context of
 	// its own, and the same Event value is fired in several configurations at
 	// once: none of them may change anything they share, such as a map in an
-	// event. The Observer is called one call at a time, in no fixed order. A
+	// event. The Observer and OnCommit are called one call at a time, in no
+	// fixed order. A
 	// panic or t.FailNow in a guard or action reaches the caller as it would
-	// with one worker. Key, EventsFor and Invariant are always called on the
-	// calling goroutine, each in exploration order, but a batch of
+	// with one worker. Key, EventsFor, Invariant and Step are always called
+	// on the calling goroutine, each in exploration order, but a batch of
 	// configurations at a time: EventsFor for the batch, then its events,
-	// then Key and Invariant for their outcomes.
+	// then Key, Invariant and Step for their outcomes.
 	Workers int
 }
 
@@ -136,7 +168,7 @@ type Exploration[State comparable, Event, Ctx any] struct {
 // as one goroutine exploring would, so the Report doesn't depend on how many
 // there are.
 func Exhaust[State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.Cloner[Ctx], Effect any](
-	def *fsm.Definition[State, Kind, Event, Ctx, Effect], x *Exploration[State, Event, Ctx]) *Report[State, Event] {
+	def *fsm.Definition[State, Kind, Event, Ctx, Effect], x *Exploration[State, Event, Ctx, Effect]) *Report[State, Event] {
 	ex := &explorer[State, Kind, Event, Ctx, Effect]{
 		def: def, x: x, seen: map[string]bool{}, broken: map[string]bool{}, visited: map[State]bool{}, report: &Report[State, Event]{},
 		index: map[State]uint64{},
@@ -153,25 +185,12 @@ func Exhaust[State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.Cloner[Ctx
 		}
 		ex.opts = &fsm.Options[State, Event]{Observer: obs}
 	}
-	if x.NewCtx != nil || len(x.From) == 0 {
-		m := def.New(x.NewCtx(), ex.opts)
-		if _, err := m.Start(context.Background(), x.Start); err != nil {
-			ex.report.Problems = append(ex.report.Problems, Problem[State, Event]{Event: x.Start, Err: err})
-			if len(x.From) == 0 {
-				return ex.report
-			}
-		} else {
-			ex.enqueue(ex.outcomeOf(m), nil, x.Start)
-		}
+	ex.hook = x.OnCommit
+	if ex.hook != nil && ex.workers > 1 {
+		ex.hook = serialised(x.OnCommit)
 	}
-	for _, s := range x.From {
-		m, err := def.Restore(s.Ctx.Clone(), s.Snapshot, ex.opts)
-		if err != nil {
-			ex.report.Problems = append(ex.report.Problems, Problem[State, Event]{Snapshot: s.Snapshot, Err: err})
-			continue
-		}
-		var none Event
-		ex.enqueue(ex.outcomeOf(m), nil, none)
+	if !ex.start() {
+		return ex.report
 	}
 	for n := 0; len(ex.queue) > 0 && (x.Limit <= 0 || n < x.Limit); {
 		level := ex.queue
@@ -185,11 +204,49 @@ func Exhaust[State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.Cloner[Ctx
 	return ex.report
 }
 
+// start queues the configuration Start reaches and the seeds, and reports
+// whether there's anything to explore.
+func (x *explorer[S, K, E, C, F]) start() bool {
+	if x.x.NewCtx != nil || len(x.x.From) == 0 {
+		m := x.def.New(x.x.NewCtx(), x.opts)
+		m.OnCommit(x.hook)
+		res, err := m.Start(context.Background(), x.x.Start)
+		if err == nil {
+			x.enqueue(x.outcomeOf(m, res.Effects), nil, x.x.Start, true)
+		} else {
+			x.report.Problems = append(x.report.Problems, Problem[S, E]{Event: x.x.Start, Err: err})
+			if len(x.x.From) == 0 {
+				return false
+			}
+		}
+	}
+	for _, s := range x.x.From {
+		m, err := x.def.Restore(s.Ctx.Clone(), s.Snapshot, x.opts)
+		if err != nil {
+			x.report.Problems = append(x.report.Problems, Problem[S, E]{Snapshot: s.Snapshot, Err: err})
+			continue
+		}
+		var none E
+		x.enqueue(x.outcomeOf(m, nil), nil, none, false)
+	}
+	return true
+}
+
+// serialised makes a commit hook the workers can share, one call at a time.
+func serialised[S comparable, E, C any](f fsm.CommitFunc[S, E, C]) fsm.CommitFunc[S, E, C] {
+	var mu sync.Mutex
+	return func(ctx context.Context, c *fsm.Commit[S, E, C]) error {
+		mu.Lock()
+		defer mu.Unlock()
+		return f(ctx, c)
+	}
+}
+
 // AssertExhaustive fails t for each Problem Exhaust finds that none of
 // x.Allow accepts, and for each state in x.Reach that wasn't visited. It
 // returns true when there were none.
 func AssertExhaustive[State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.Cloner[Ctx], Effect any](
-	t testing.TB, def *fsm.Definition[State, Kind, Event, Ctx, Effect], x *Exploration[State, Event, Ctx]) bool {
+	t testing.TB, def *fsm.Definition[State, Kind, Event, Ctx, Effect], x *Exploration[State, Event, Ctx, Effect]) bool {
 	t.Helper()
 	ok := true
 	r := Exhaust(def, x)
@@ -240,8 +297,10 @@ type item[S comparable, C any] struct {
 
 type explorer[S, K comparable, E fsm.HasKind[K], C fsm.Cloner[C], F any] struct {
 	def  *fsm.Definition[S, K, E, C, F]
-	x    *Exploration[S, E, C]
+	x    *Exploration[S, E, C, F]
 	opts *fsm.Options[S, E]
+	// hook is x.OnCommit, made safe to share between the workers.
+	hook fsm.CommitFunc[S, E, C]
 	// workers is how many goroutines fire events at once.
 	workers int
 	seen    map[string]bool
@@ -258,13 +317,15 @@ type explorer[S, K comparable, E fsm.HasKind[K], C fsm.Cloner[C], F any] struct 
 
 // outcome is what firing one event in a configuration gave: the machine's
 // configuration, normalised, with its key, and its context; or the error.
-// view is the machine, kept only for an Invariant.
-type outcome[S comparable, C any] struct {
+// view is the machine, kept only for an Invariant or a Step check.
+type outcome[S comparable, C, F any] struct {
 	snap *fsm.Snapshot[S]
 	key  string
 	ctx  C
 	view fsm.View[S]
-	err  error
+	// effects are the step's, kept only for a Step check.
+	effects []F
+	err     error
 	// dup is an outcome already seen, which keeps nothing.
 	dup bool
 }
@@ -274,26 +335,29 @@ type outcome[S comparable, C any] struct {
 // the merge, which writes the keys, doesn't run while they do. An outcome
 // the merge would only drop, a configuration already seen with nothing else
 // to check, keeps nothing, so a level holds less.
-func (x *explorer[S, K, E, C, F]) outcomeOf(m *fsm.Machine[S, K, E, C, F]) outcome[S, C] {
+func (x *explorer[S, K, E, C, F]) outcomeOf(m *fsm.Machine[S, K, E, C, F], effects []F) outcome[S, C, F] {
 	n := x.normalise(m.Snapshot())
-	o := outcome[S, C]{snap: n, key: x.key(n)}
-	if x.x.Key == nil && x.x.Invariant == nil && x.seen[o.key] {
+	o := outcome[S, C, F]{snap: n, key: x.key(n)}
+	if x.x.Key == nil && x.x.Invariant == nil && x.x.Step == nil && x.seen[o.key] {
 		o.dup = true
 		return o
 	}
 	o.ctx = m.Context().Clone()
-	if x.x.Invariant != nil {
+	if x.x.Invariant != nil || x.x.Step != nil {
 		o.view = m
+	}
+	if x.x.Step != nil {
+		o.effects = effects
 	}
 	return o
 }
 
 // explored is one configuration's exploration: which Reach states it has
 // active, and each event's outcome, in order.
-type explored[S comparable, E, C any] struct {
+type explored[S comparable, E, C, F any] struct {
 	events   []E
 	reached  []bool
-	outcomes []outcome[S, C]
+	outcomes []outcome[S, C, F]
 }
 
 // level explores a level of the search, a batch of configurations at a
@@ -309,7 +373,7 @@ func (x *explorer[S, K, E, C, F]) level(items []item[S, C]) {
 	for len(items) > 0 {
 		batch := items[:min(size, len(items))]
 		items = items[len(batch):]
-		work := make([]explored[S, E, C], len(batch))
+		work := make([]explored[S, E, C, F], len(batch))
 		for i, it := range batch {
 			work[i].events = x.x.Events
 			if x.x.EventsFor != nil {
@@ -319,7 +383,9 @@ func (x *explorer[S, K, E, C, F]) level(items []item[S, C]) {
 		x.parallel(len(batch), func(i int) { x.explore(batch[i], &work[i]) })
 		for i, it := range batch {
 			x.merge(it, &work[i])
+			x.report.Events += len(work[i].events)
 		}
+		x.report.Configurations += len(batch)
 	}
 }
 
@@ -389,7 +455,7 @@ type workerFailure struct {
 
 // explore fires each event in a machine restored to it. It runs on a worker,
 // so it touches nothing of the explorer's but what it was given.
-func (x *explorer[S, K, E, C, F]) explore(it item[S, C], w *explored[S, E, C]) {
+func (x *explorer[S, K, E, C, F]) explore(it item[S, C], w *explored[S, E, C, F]) {
 	if len(x.x.Reach) > 0 {
 		if m, err := x.def.Restore(it.ctx.Clone(), it.snap, x.opts); err == nil {
 			w.reached = make([]bool, len(x.x.Reach))
@@ -398,23 +464,25 @@ func (x *explorer[S, K, E, C, F]) explore(it item[S, C], w *explored[S, E, C]) {
 			}
 		}
 	}
-	w.outcomes = make([]outcome[S, C], len(w.events))
+	w.outcomes = make([]outcome[S, C, F], len(w.events))
 	for j, ev := range w.events {
 		m, err := x.def.Restore(it.ctx.Clone(), it.snap, x.opts)
+		var res *fsm.Result[E, F]
 		if err == nil {
-			_, err = m.Fire(context.Background(), ev)
+			m.OnCommit(x.hook)
+			res, err = m.Fire(context.Background(), ev)
 		}
 		if err != nil {
 			w.outcomes[j].err = err
 			continue
 		}
-		w.outcomes[j] = x.outcomeOf(m)
+		w.outcomes[j] = x.outcomeOf(m, res.Effects)
 	}
 }
 
 // merge records a configuration's exploration, as one goroutine would have
 // as it went.
-func (x *explorer[S, K, E, C, F]) merge(it item[S, C], w *explored[S, E, C]) {
+func (x *explorer[S, K, E, C, F]) merge(it item[S, C], w *explored[S, E, C, F]) {
 	for _, s := range it.snap.Leaves {
 		x.mark(s)
 	}
@@ -429,15 +497,15 @@ func (x *explorer[S, K, E, C, F]) merge(it item[S, C], w *explored[S, E, C]) {
 		case o.err != nil:
 			x.report.Problems = append(x.report.Problems, Problem[S, E]{Snapshot: it.snap, Event: ev, Err: o.err})
 		case !o.dup:
-			x.enqueue(o, it.snap, ev)
+			x.enqueue(o, it.snap, ev, true)
 		}
 	}
 }
 
-// enqueue checks the invariant on an outcome, then queues its configuration,
-// unless its key was seen. from is the configuration ev was fired in, or nil
-// for Start and the seeds.
-func (x *explorer[S, K, E, C, F]) enqueue(o outcome[S, C], from *fsm.Snapshot[S], ev E) {
+// enqueue checks the invariant on an outcome, and the step that reached it
+// if it was fired, then queues its configuration, unless its key was seen.
+// from is the configuration ev was fired in, or nil for Start and the seeds.
+func (x *explorer[S, K, E, C, F]) enqueue(o outcome[S, C, F], from *fsm.Snapshot[S], ev E, fired bool) {
 	n, k := o.snap, o.key
 	if x.x.Key != nil {
 		// The structured part of the key is self-delimiting, so appending the
@@ -452,6 +520,18 @@ func (x *explorer[S, K, E, C, F]) enqueue(o outcome[S, C], from *fsm.Snapshot[S]
 			}
 			x.report.Problems = append(x.report.Problems, Problem[S, E]{
 				Snapshot: from, Event: ev, Reached: n, Err: fmt.Errorf("%w: %w", ErrInvariant, err),
+			})
+		}
+	}
+	if x.x.Step != nil && fired {
+		step := &Step[S, E, C, F]{From: from, Event: ev, Effects: o.effects, To: o.view, Ctx: o.ctx}
+		if err := x.x.Step(step); err != nil {
+			at := from
+			if at == nil {
+				at = n
+			}
+			x.report.Problems = append(x.report.Problems, Problem[S, E]{
+				Snapshot: at, Event: ev, Reached: n, Err: fmt.Errorf("%w: %w", ErrInvariant, err),
 			})
 		}
 	}
@@ -480,10 +560,10 @@ func (l *lockedObserver[S, E]) Microstep(ev E, transitions []string, from, to *f
 	l.obs.Microstep(ev, transitions, from, to)
 }
 
-func (l *lockedObserver[S, E]) Dropped(ev E, unhandled bool) {
+func (l *lockedObserver[S, E]) Dropped(ev E, unhandled bool, in *fsm.Snapshot[S]) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.obs.Dropped(ev, unhandled)
+	l.obs.Dropped(ev, unhandled, in)
 }
 
 // numberStates gives each state its rank in text order, once, so sorting by

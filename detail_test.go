@@ -2,6 +2,7 @@ package fsm
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -136,9 +137,41 @@ func TestNotesReachTheCommitInTheOrderTheActionsRan(t *testing.T) {
 	m.OnCommit(h.commit)
 	fire(t, m, "go")
 	require.Len(t, h.commits, 1)
-	assert.Equal(t, []string{"left A", "exit 3", "arrived"}, h.commits[0].Notes)
+	assert.Equal(t, []Note[string]{
+		{Text: "left A"}, {Text: "exit 3", Transition: "A --go--> B"}, {Text: "arrived"},
+	}, h.commits[0].Notes)
 	fire(t, m, "back")
 	assert.Empty(t, h.commits[1].Notes, "notes belong to their own microstep")
+}
+
+// Each note names its region and, for a transition's action, its transition,
+// so a hook can take one region's notes and leave the others'.
+func TestNotesSayWhereTheyCameFrom(t *testing.T) {
+	s := regions()
+	byID := func(id string) *tstate {
+		i := slices.IndexFunc(s.States, func(st tstate) bool { return st.ID == id })
+		return &s.States[i]
+	}
+	byID("x1").Exit = []tact{noteAct("left x1")}
+	byID("R2").Exit = []tact{noteAct("left R2")}
+	byID("Out").Entry = []tact{noteAct("out")}
+	s.Transitions[0].Do = []tact{noteAct("x1 to y1")}
+	s.Transitions[2].Do = []tact{noteAct("leaving")}
+	m := start(t, s)
+	h := &recordingHook{}
+	m.OnCommit(h.commit)
+	fire(t, m, "a")
+	fire(t, m, "leave")
+	require.Len(t, h.commits, 2)
+	assert.Equal(t, []Note[string]{
+		{Text: "left x1", Region: "R1"},
+		{Text: "x1 to y1", Region: "R1", Transition: "x1 --a--> y1"},
+	}, h.commits[0].Notes)
+	assert.Equal(t, []Note[string]{
+		{Text: "left R2", Region: "R2"}, // a region is its own region
+		{Text: "leaving", Transition: "P --leave--> Out"},
+		{Text: "out"},
+	}, h.commits[1].Notes)
 }
 
 // exitedAct logs, for each state asked about, whether the microstep exits

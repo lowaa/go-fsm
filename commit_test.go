@@ -153,15 +153,21 @@ func TestCan(t *testing.T) {
 type recordingObserver struct {
 	steps   [][]string
 	dropped map[string]bool
+	in      map[string][]string // the leaves each kind was dropped in
 }
 
 func (o *recordingObserver) Microstep(_ ev, transitions []string, _, _ *Snapshot[string]) {
 	o.steps = append(o.steps, transitions)
 }
-func (o *recordingObserver) Dropped(e ev, unhandled bool) { o.dropped[e.kind] = unhandled }
+func (o *recordingObserver) Dropped(e ev, unhandled bool, in *Snapshot[string]) {
+	o.dropped[e.kind] = unhandled
+	if o.in != nil {
+		o.in[e.kind] = in.Leaves
+	}
+}
 
 func TestTheObserverSeesCommittedMicrosteps(t *testing.T) {
-	obs := &recordingObserver{dropped: map[string]bool{}}
+	obs := &recordingObserver{dropped: map[string]bool{}, in: map[string][]string{}}
 	m := define(t, counter()).New(&tctx{}, &Options[string, ev]{Observer: obs})
 	_, err := m.Start(context.Background(), ev{kind: "start"})
 	require.NoError(t, err)
@@ -171,4 +177,5 @@ func TestTheObserverSeesCommittedMicrosteps(t *testing.T) {
 	fire(t, m, "drop")
 	assert.Equal(t, [][]string{{}, {"A --go--> B"}, {"B --back--> A"}}, obs.steps)
 	assert.Equal(t, map[string]bool{"nobody": true, "drop": false}, obs.dropped)
+	assert.Equal(t, map[string][]string{"nobody": {"B"}, "drop": {"A"}}, obs.in, "each where it was dropped")
 }

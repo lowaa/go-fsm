@@ -50,7 +50,7 @@ func summary(r *Report[string, ev]) (out []string) {
 }
 
 func TestExhaustReportsUnhandledPerState(t *testing.T) {
-	r := Exhaust(chain(t), &Exploration[string, ev, *tctx]{NewCtx: newCtx, Start: ev("start"), Events: abEvents, Limit: 0})
+	r := Exhaust(chain(t), &Exploration[string, ev, *tctx, string]{NewCtx: newCtx, Start: ev("start"), Events: abEvents, Limit: 0})
 	assert.Equal(t, []string{"A:b", "B:a", "C:a", "C:b"}, summary(r))
 	assert.Equal(t, []string{"A", "B", "C"}, r.Visited)
 	for _, p := range r.Problems {
@@ -59,22 +59,22 @@ func TestExhaustReportsUnhandledPerState(t *testing.T) {
 }
 
 func TestExhaustFindsConfigurationsReachableAfterTwoEvents(t *testing.T) {
-	ps := Exhaust(chain(t), &Exploration[string, ev, *tctx]{NewCtx: newCtx, Start: ev("start"), Events: abEvents, Limit: 0})
+	ps := Exhaust(chain(t), &Exploration[string, ev, *tctx, string]{NewCtx: newCtx, Start: ev("start"), Events: abEvents, Limit: 0})
 	assert.Contains(t, summary(ps), "C:a")
 }
 
 func TestExhaustLimitStops(t *testing.T) {
-	ps := Exhaust(chain(t), &Exploration[string, ev, *tctx]{NewCtx: newCtx, Start: ev("start"), Events: abEvents, Limit: 1})
+	ps := Exhaust(chain(t), &Exploration[string, ev, *tctx, string]{NewCtx: newCtx, Start: ev("start"), Events: abEvents, Limit: 1})
 	assert.Equal(t, []string{"A:b"}, summary(ps), "only A was explored")
 
-	ps = Exhaust(chain(t), &Exploration[string, ev, *tctx]{NewCtx: newCtx, Start: ev("start"), Events: abEvents, Limit: 2})
+	ps = Exhaust(chain(t), &Exploration[string, ev, *tctx, string]{NewCtx: newCtx, Start: ev("start"), Events: abEvents, Limit: 2})
 	assert.Equal(t, []string{"A:b", "B:a"}, summary(ps))
 }
 
 func TestExhaustIsDeterministic(t *testing.T) {
-	first := summary(Exhaust(chain(t), &Exploration[string, ev, *tctx]{NewCtx: newCtx, Start: ev("start"), Events: abEvents, Limit: 0}))
+	first := summary(Exhaust(chain(t), &Exploration[string, ev, *tctx, string]{NewCtx: newCtx, Start: ev("start"), Events: abEvents, Limit: 0}))
 	for range 5 {
-		assert.Equal(t, first, summary(Exhaust(chain(t), &Exploration[string, ev, *tctx]{NewCtx: newCtx, Start: ev("start"), Events: abEvents, Limit: 0})))
+		assert.Equal(t, first, summary(Exhaust(chain(t), &Exploration[string, ev, *tctx, string]{NewCtx: newCtx, Start: ev("start"), Events: abEvents, Limit: 0})))
 	}
 }
 
@@ -91,24 +91,24 @@ func TestExhaustReportsAmbiguity(t *testing.T) {
 		},
 	})
 	require.NoError(t, err)
-	ps := Exhaust(def, &Exploration[string, ev, *tctx]{NewCtx: newCtx, Start: ev("start"), Events: []ev{"a"}, Limit: 0})
+	ps := Exhaust(def, &Exploration[string, ev, *tctx, string]{NewCtx: newCtx, Start: ev("start"), Events: []ev{"a"}, Limit: 0})
 	require.Len(t, ps.Problems, 1)
 	assert.ErrorIs(t, ps.Problems[0].Err, fsm.ErrAmbiguous)
 }
 
 func TestAssertExhaustiveFiltersWithAllow(t *testing.T) {
 	f := &fakeTB{}
-	assert.False(t, AssertExhaustive(f, chain(t), &Exploration[string, ev, *tctx]{NewCtx: newCtx, Start: ev("start"), Events: abEvents}))
+	assert.False(t, AssertExhaustive(f, chain(t), &Exploration[string, ev, *tctx, string]{NewCtx: newCtx, Start: ev("start"), Events: abEvents}))
 	assert.Len(t, f.errs, 4)
 	assert.Contains(t, f.errs[0], "event b in [A]")
 
 	f = &fakeTB{}
-	assert.True(t, AssertExhaustive(f, chain(t), &Exploration[string, ev, *tctx]{NewCtx: newCtx, Start: ev("start"), Events: abEvents, Allow: []func(Problem[string, ev]) bool{IsUnhandled[string, ev]}}))
+	assert.True(t, AssertExhaustive(f, chain(t), &Exploration[string, ev, *tctx, string]{NewCtx: newCtx, Start: ev("start"), Events: abEvents, Allow: []func(Problem[string, ev]) bool{IsUnhandled[string, ev]}}))
 	assert.Empty(t, f.errs)
 
 	f = &fakeTB{}
 	onlyC := func(p Problem[string, ev]) bool { return p.Snapshot.Leaves[0] == "C" }
-	assert.False(t, AssertExhaustive(f, chain(t), &Exploration[string, ev, *tctx]{NewCtx: newCtx, Start: ev("start"), Events: abEvents, Allow: []func(Problem[string, ev]) bool{onlyC}}))
+	assert.False(t, AssertExhaustive(f, chain(t), &Exploration[string, ev, *tctx, string]{NewCtx: newCtx, Start: ev("start"), Events: abEvents, Allow: []func(Problem[string, ev]) bool{onlyC}}))
 	assert.Len(t, f.errs, 2)
 }
 
@@ -135,7 +135,7 @@ func counting(t *testing.T) *tdef {
 }
 
 func TestExhaustCarriesTheContext(t *testing.T) {
-	x := &Exploration[string, ev, *tctx]{
+	x := &Exploration[string, ev, *tctx, string]{
 		NewCtx: newCtx, Start: ev("start"), Events: []ev{"tick", "done"},
 		Key: func(c *tctx) string { return fmt.Sprint(c.N) },
 	}
@@ -143,20 +143,20 @@ func TestExhaustCarriesTheContext(t *testing.T) {
 	assert.Contains(t, r.Visited, "Done")
 
 	x.Reach = []string{"Done", "Root"}
-	assert.True(t, AssertExhaustive(&fakeTB{}, counting(t), &Exploration[string, ev, *tctx]{
+	assert.True(t, AssertExhaustive(&fakeTB{}, counting(t), &Exploration[string, ev, *tctx, string]{
 		NewCtx: newCtx, Start: ev("start"), Events: x.Events, Key: x.Key, Reach: x.Reach,
 		Allow: []func(Problem[string, ev]) bool{IsUnhandled[string, ev]},
 	}))
 }
 
 func TestExhaustWithoutKeyFirstContextWins(t *testing.T) {
-	r := Exhaust(counting(t), &Exploration[string, ev, *tctx]{NewCtx: newCtx, Start: ev("start"), Events: []ev{"tick", "done"}})
+	r := Exhaust(counting(t), &Exploration[string, ev, *tctx, string]{NewCtx: newCtx, Start: ev("start"), Events: []ev{"tick", "done"}})
 	assert.NotContains(t, r.Visited, "Done", "A is explored once, with N == 0")
 }
 
 func TestAssertExhaustiveFailsOnUnreachedStates(t *testing.T) {
 	f := &fakeTB{}
-	ok := AssertExhaustive(f, chain(t), &Exploration[string, ev, *tctx]{
+	ok := AssertExhaustive(f, chain(t), &Exploration[string, ev, *tctx, string]{
 		NewCtx: newCtx, Start: ev("start"), Events: []ev{"a"}, Reach: []string{"B", "C"},
 		Allow: []func(Problem[string, ev]) bool{IsUnhandled[string, ev]},
 	})
@@ -184,7 +184,7 @@ func raising(t *testing.T) *tdef {
 }
 
 func TestExhaustReportsAStartThatFails(t *testing.T) {
-	x := &Exploration[string, ev, *tctx]{NewCtx: newCtx, Start: ev("start"), Events: abEvents, Reach: []string{"A"}}
+	x := &Exploration[string, ev, *tctx, string]{NewCtx: newCtx, Start: ev("start"), Events: abEvents, Reach: []string{"A"}}
 	r := Exhaust(raising(t), x)
 	require.Len(t, r.Problems, 1)
 	assert.Nil(t, r.Problems[0].Snapshot)
@@ -226,7 +226,7 @@ func regions(t *testing.T) *tdef {
 }
 
 func TestExhaustTellsConfigurationsApartByHistory(t *testing.T) {
-	r := Exhaust(regions(t), &Exploration[string, ev, *tctx]{NewCtx: newCtx, Start: ev("start"), Events: []ev{"a", "b", "away", "back"}})
+	r := Exhaust(regions(t), &Exploration[string, ev, *tctx, string]{NewCtx: newCtx, Start: ev("start"), Events: []ev{"a", "b", "away", "back"}})
 	assert.Equal(t, []string{"x1", "x2", "y1", "y2", "Away"}, r.Visited, "every leaf is visited")
 
 	// Away is reached with each of the four recorded configurations of C, and

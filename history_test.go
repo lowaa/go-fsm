@@ -191,4 +191,4 @@ type snapObserver struct{ from, to []*Snapshot[string] }
 func (o *snapObserver) Microstep(_ ev, _ []string, from, to *Snapshot[string]) {
 	o.from, o.to = append(o.from, from), append(o.to, to)
 }
-func (o *snapObserver) Dropped(ev, bool) {}
+func (o *snapObserver) Dropped(ev, bool, *Snapshot[string]) {}

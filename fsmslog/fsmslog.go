@@ -68,24 +68,33 @@ func (o *Observer[S, K, E]) Microstep(ev E, transitions []string, from, to *fsm.
 	)
 }
 
-// Dropped logs an event no transition took: at Warn when it was unhandled,
-// at Debug when a transition ignored it on purpose.
-func (o *Observer[S, K, E]) Dropped(ev E, unhandled bool) {
+// Dropped logs an event no transition took, with the leaves it was dropped
+// in: at Warn when it was unhandled, at Debug when a transition ignored it
+// on purpose.
+func (o *Observer[S, K, E]) Dropped(ev E, unhandled bool, in *fsm.Snapshot[S]) {
 	if unhandled {
-		o.log(slog.LevelWarn, "fsm unhandled event", ev)
+		o.log(slog.LevelWarn, "fsm unhandled event", ev, slog.Any("in", leaves(in)))
 		return
 	}
-	o.log(slog.LevelDebug, "fsm ignored event", ev)
+	o.log(slog.LevelDebug, "fsm ignored event", ev, slog.Any("in", leaves(in)))
 }
 
 func (o *Observer[S, K, E]) log(level slog.Level, msg string, ev E, attrs ...slog.Attr) {
 	args := make([]any, 0, len(o.attrs)+len(attrs)+1)
-	args = append(args, slog.String("event", fmt.Sprintf("%v", ev.Kind())))
+	args = append(args, slog.String("event", kindOf[K](ev)))
 	for _, a := range attrs {
 		args = append(args, a)
 	}
 	args = append(args, o.attrs...)
 	o.logger.Log(context.Background(), level, msg, args...)
+}
+
+// kindOf is ev's kind, or "none" for a nil event, which Start may be given.
+func kindOf[K comparable, E fsm.HasKind[K]](ev E) string {
+	if any(ev) == nil {
+		return "none"
+	}
+	return fmt.Sprintf("%v", ev.Kind())
 }
 
 // leaves renders states with %v so the output reads the same in every

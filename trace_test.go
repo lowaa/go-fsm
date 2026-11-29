@@ -152,7 +152,11 @@ func (r *tracer) commit(_ context.Context, c *Commit[string, ev, *gctx]) error {
 		fmt.Fprintf(r.sb, "    taken %q region=%q %q->%q branches=%q\n", tk.Name, tk.Region, tk.From, tk.To, tk.Branches)
 	}
 	if len(c.Notes) > 0 {
-		fmt.Fprintf(r.sb, "    notes %q\n", c.Notes)
+		texts := make([]string, len(c.Notes))
+		for i, n := range c.Notes {
+			texts[i] = n.Text
+		}
+		fmt.Fprintf(r.sb, "    notes %q\n", texts)
 	}
 	return nil
 }
@@ -164,7 +168,7 @@ func (r *tracer) Microstep(e ev, transitions []string, from, to *Snapshot[string
 	fmt.Fprintf(r.sb, "  observed %s/%d %q\n", e.kind, e.n, transitions)
 }
 
-func (r *tracer) Dropped(e ev, unhandled bool) {
+func (r *tracer) Dropped(e ev, unhandled bool, _ *Snapshot[string]) {
 	fmt.Fprintf(r.sb, "  dropped %s/%d unhandled=%v\n", e.kind, e.n, unhandled)
 }
 
