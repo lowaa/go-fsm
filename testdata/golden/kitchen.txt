@@ -13,5 +13,5 @@ Root (composite) initial Idle
       on tick (reenter) [else]
   wait-ing (leaf)
     on poke (ignore)
-    on done -> Idle emit string
+    finish: on done -> Idle emit string
   Spare (leaf) unused

@@ -11,6 +11,7 @@ var mermaidIdent = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
 // edgeParts is what the diagram and the listing both say about a transition,
 // so the two can't disagree about it.
 type edgeParts struct {
+	name    string // the transition's own name, when it has one
 	kind    string
 	qual    string // "(internal)", "(reenter)", "(ignore)", or ""
 	guard   string
@@ -18,11 +19,28 @@ type edgeParts struct {
 	effects []string
 }
 
-func (p *edgeParts) head() string {
+// bare is the kind and its qualifier, without the transition's name.
+func (p *edgeParts) bare() string {
 	if p.qual == "" {
 		return p.kind
 	}
 	return p.kind + " " + p.qual
+}
+
+// head is bare, led by the transition's name when it has one.
+func (p *edgeParts) head() string {
+	if p.name == "" {
+		return p.bare()
+	}
+	return p.name + ": " + p.bare()
+}
+
+// label is what Describe puts before a transition's "on".
+func (p *edgeParts) label() string {
+	if p.name == "" {
+		return ""
+	}
+	return p.name + ": "
 }
 
 // body is the guard, the action names and the static effects, each only when
@@ -42,7 +60,7 @@ func (p *edgeParts) body(doWord string) string {
 }
 
 func (d *Definition[S, K, E, C, F]) parts(t *transition[S, K, E, C, F]) *edgeParts {
-	p := &edgeParts{kind: fmt.Sprint(t.spec.On)}
+	p := &edgeParts{name: t.spec.Name, kind: fmt.Sprint(t.spec.On)}
 	switch t.spec.Type {
 	case Internal:
 		p.qual = "(internal)"
@@ -263,7 +281,7 @@ func (d *Definition[S, K, E, C, F]) describeTransition(t *transition[S, K, E, C,
 	case t.spec.Type == Reenter && t.to >= 0:
 		head = fmt.Sprintf("on %s -> %v %s", p.kind, d.states[t.to].id, p.qual)
 	default:
-		head = "on " + p.head()
+		head = "on " + p.bare()
 	}
-	return head + p.body("do")
+	return p.label() + head + p.body("do")
 }

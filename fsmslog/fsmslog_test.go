@@ -1,0 +1,147 @@
+package fsmslog_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"log/slog"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/lowaa/go-fsm"
+	"github.com/lowaa/go-fsm/fsmslog"
+)
+
+type state string
+
+type kind string
+
+type event struct{ k kind }
+
+func (e event) Kind() kind { return e.k }
+
+type ctxData struct{}
+
+func (c *ctxData) Clone() *ctxData { return c }
+
+const (
+	root   state = "Root"
+	idle   state = "Idle"
+	busy   state = "Busy"
+	goKind kind  = "go"
+	noKind kind  = "noop"
+	xKind  kind  = "unknown"
+)
+
+type obs = fsmslog.Observer[state, kind, event]
+
+func newMachine(t *testing.T, o *obs) *fsm.Machine[state, kind, event, *ctxData, string] {
+	t.Helper()
+	def, err := fsm.Define(&fsm.Spec[state, kind, event, *ctxData, string]{
+		Root: root,
+		States: []fsm.StateSpec[state, event, *ctxData, string]{
+			{ID: root, Type: fsm.Composite, Initial: idle},
+			{ID: idle, Parent: root},
+			{ID: busy, Parent: root},
+		},
+		Transitions: []fsm.TransitionSpec[state, kind, event, *ctxData, string]{
+			{From: idle, On: goKind, To: busy},
+			{From: idle, On: noKind, Type: fsm.Ignore},
+		},
+	})
+	require.NoError(t, err)
+	return def.New(&ctxData{}, &fsm.Options[state, event]{Observer: o})
+}
+
+func lines(t *testing.T, buf *bytes.Buffer) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	dec := json.NewDecoder(buf)
+	for dec.More() {
+		var m map[string]any
+		require.NoError(t, dec.Decode(&m))
+		out = append(out, m)
+	}
+	return out
+}
+
+func logger(buf *bytes.Buffer) *slog.Logger {
+	return slog.New(slog.NewJSONHandler(buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+}
+
+func TestLogsMicrostepsAndDrops(t *testing.T) {
+	var buf bytes.Buffer
+	m := newMachine(t, fsmslog.New[state, kind, event](logger(&buf)))
+	ctx := context.Background()
+
+	_, err := m.Start(ctx, event{goKind})
+	require.NoError(t, err)
+	_, err = m.Fire(ctx, event{noKind})
+	require.NoError(t, err)
+	_, err = m.Fire(ctx, event{goKind})
+	require.NoError(t, err)
+	_, err = m.Fire(ctx, event{xKind})
+	require.ErrorIs(t, err, fsm.ErrUnhandled)
+
+	got := lines(t, &buf)
+	require.Len(t, got, 4)
+
+	assert.Equal(t, "INFO", got[0]["level"])
+	assert.Equal(t, "fsm microstep", got[0]["msg"])
+	assert.Equal(t, "go", got[0]["event"])
+	assert.Equal(t, []any{"Idle"}, got[0]["to"])
+	assert.Empty(t, got[0]["from"], "Start's microstep comes from nothing")
+	assert.Equal(t, []any{}, got[0]["transitions"], "and takes no transition")
+
+	assert.Equal(t, "DEBUG", got[1]["level"])
+	assert.Equal(t, "fsm ignored event", got[1]["msg"])
+	assert.Equal(t, "noop", got[1]["event"])
+
+	assert.Equal(t, "INFO", got[2]["level"])
+	assert.Equal(t, "fsm microstep", got[2]["msg"])
+	assert.Equal(t, "go", got[2]["event"])
+	assert.Equal(t, []any{"Idle"}, got[2]["from"])
+	assert.Equal(t, []any{"Busy"}, got[2]["to"])
+	assert.Equal(t, []any{"Idle --go--> Busy"}, got[2]["transitions"])
+
+	assert.Equal(t, "WARN", got[3]["level"])
+	assert.Equal(t, "fsm unhandled event", got[3]["msg"])
+	assert.Equal(t, "unknown", got[3]["event"])
+}
+
+func TestOptions(t *testing.T) {
+	var buf bytes.Buffer
+	o := fsmslog.New[state, kind, event](logger(&buf),
+		fsmslog.WithLevel(slog.LevelDebug),
+		fsmslog.WithAttrs(slog.String("agent", "a1"), slog.Int("n", 7)),
+	)
+	m := newMachine(t, o)
+	ctx := context.Background()
+	_, err := m.Start(ctx, event{goKind})
+	require.NoError(t, err)
+	_, _ = m.Fire(ctx, event{xKind})
+
+	got := lines(t, &buf)
+	require.Len(t, got, 2)
+	assert.Equal(t, "DEBUG", got[0]["level"])
+	for _, l := range got {
+		assert.Equal(t, "a1", l["agent"])
+		assert.EqualValues(t, 7, l["n"])
+	}
+	assert.Equal(t, "WARN", got[1]["level"])
+}
+
+func TestNilSnapshotLogsNoLeaves(t *testing.T) {
+	var buf bytes.Buffer
+	o := fsmslog.New[state, kind, event](logger(&buf))
+	o.Microstep(event{goKind}, nil, nil, nil)
+	got := lines(t, &buf)
+	require.Len(t, got, 1)
+	assert.Nil(t, got[0]["from"])
+}
+
+func TestNewNeedsALogger(t *testing.T) {
+	assert.PanicsWithValue(t, "fsmslog: New needs a logger", func() { fsmslog.New[state, kind, event](nil) })
+}

@@ -173,7 +173,7 @@ func TestGuardsCountFailuresBeforeTheirOwnAction(t *testing.T) {
 			_, err = m.Fire(context.Background(), DialFailed{Attempt: attempt})
 			require.NoError(t, err)
 			require.True(t, m.Is(Waiting), "max %d, attempt %d", max, attempt)
-			_, err = m.Fire(context.Background(), Timeout{TimerBackoff, m.Context().Gens[TimerBackoff]})
+			_, err = m.Fire(context.Background(), Timeout{TimerBackoff, genOf(m.Context(), TimerBackoff)})
 			require.NoError(t, err)
 		}
 		_, err = m.Fire(context.Background(), DialFailed{Attempt: max})
@@ -182,11 +182,19 @@ func TestGuardsCountFailuresBeforeTheirOwnAction(t *testing.T) {
 	}
 }
 
+// genOf is the armed generation of a timer.
+func genOf(c *Context, name TimerName) int {
+	gen, _ := c.Timers.Gen(name)
+	return gen
+}
+
 func populated() *Context {
-	return &Context{
-		Policy: testPolicy, Attempt: 3, Seq: 2, Failures: 1, NextGen: 9,
-		Gens: map[TimerName]int{TimerConnect: 4, TimerHeartbeat: 8},
+	c := &Context{
+		Policy: testPolicy, Attempt: 3, Seq: 2, Failures: 1,
 	}
+	c.Timers.Arm(TimerConnect)
+	c.Timers.Arm(TimerHeartbeat)
+	return c
 }
 
 func TestContextCloneIsDeep(t *testing.T) {
@@ -222,7 +230,8 @@ func currentAndStale(c *Context) []Event {
 		events = append(events, Pinged{n}, PingFailed{n, errBoom})
 	}
 	for _, name := range []TimerName{TimerConnect, TimerBackoff, TimerHeartbeat, TimerPingTimeout} {
-		events = append(events, Timeout{name, c.Gens[name]}, Timeout{name, c.Gens[name] - 1})
+		gen, _ := c.Timers.Gen(name) // a timer that isn't armed has no current generation: 0 is stale too
+		events = append(events, Timeout{name, gen}, Timeout{name, gen - 1})
 	}
 	return events
 }

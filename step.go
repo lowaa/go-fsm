@@ -313,7 +313,7 @@ func (st *step[S, K, E, C, F]) execute(ctx context.Context, res *Result[E, F]) e
 		from, to = m.snapshot(m.active, m.records), m.snapshot(st.next, st.records)
 	}
 	if m.commit != nil {
-		c := &Commit[S, E, C]{Event: st.ev, From: from, To: to, Before: m.ctx, After: work}
+		c := &Commit[S, E, C]{Event: st.ev, From: from, To: to, Before: m.ctx, After: work, Transitions: st.names()}
 		if err := m.commit(ctx, c); err != nil {
 			return fmt.Errorf("%w: %w", ErrCommit, err)
 		}

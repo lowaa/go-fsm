@@ -1,6 +1,9 @@
 package fsm
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 func (b *builder[S, K, E, C, F]) compileTransitions() {
 	// Groups are checked in the order they first appear, not map order, so
@@ -27,6 +30,8 @@ func (b *builder[S, K, E, C, F]) compileTransitions() {
 func transitionName[S, K comparable, E HasKind[K], C, F any](t *TransitionSpec[S, K, E, C, F]) string {
 	var zero S
 	switch {
+	case t.Name != "":
+		return t.Name
 	case t.Type == Ignore:
 		return fmt.Sprintf("%v --%v--> ignore", t.From, t.On)
 	case t.Type == Internal:
@@ -41,6 +46,9 @@ func (b *builder[S, K, E, C, F]) compileTransition(i int, t *TransitionSpec[S, K
 	var zeroK K
 	name := transitionName(t)
 	owner := fmt.Sprintf("transition %d (%s)", i, name)
+	if strings.ContainsAny(t.Name, "\r\n") {
+		b.fail("transition %d: its Name has a line break, which would split the diagram and the listing", i)
+	}
 	from := b.lookup(t.From, "source", owner)
 	if t.On == zeroK {
 		b.fail("%s: its event kind is the zero value; start an iota enum at 1, so a row that forgets On doesn't match a real kind", owner)

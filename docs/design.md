@@ -417,6 +417,36 @@ Exclusive guards can't be checked statically. `ErrAmbiguous` catches them when t
 - **`def.Describe()`:** a text listing of the definition: the state tree, indented, with each state's transitions under it. It's the reading view of the hierarchy for anyone without a diagram renderer, agents included, and it gets a golden test too.
 - **An `Observer`** (`Options.Observer`): called with each microstep that committed, after the commit (its event, the names of its transitions, and the snapshots before and after). An aborted microstep is reported by `Fire`'s error instead. and with each ignored or unhandled event. The caller supplies the logger, as the repo's rule is to inject loggers. go-fsm doesn't log.
 
+## Helpers
+
+These come from slop-bot's review of the API before its first version (2026-11-29). Each saves an owner code it would otherwise write for itself. They add to the API and change nothing in it.
+
+- **`Generations[N]`,** a value kept in the context, which hands out and checks generation numbers by name. `Arm(name)` returns a new generation and makes it the current one, `Disarm(name)` leaves none current, and `Current(name, gen)` reports whether `gen` is the current one. Its `Clone()` is deep, and its zero value is ready to use. It's how stale events are recognised:
+  - a timer that fired after it was stopped, or was armed again
+  - a harness event from a conversation a runner has replaced
+  - the outcome of an effect the machine has since moved past
+
+  It marshals to JSON with its counter, so a persisted context keeps the guarantee across a restart, and it has an `Equal` method for comparing contexts. The timer recipe below shows the use. There is no separate timer type: the library can't construct an owner's timer effects, and a generation is all a timer needs from it.
+- **Transition names.** `TransitionSpec.Name` is optional. When set, it names the transition everywhere a transition is named: in `Mermaid()`, `Describe()`, errors, the observer and `Commit.Transitions`. Otherwise it's `From --On--> To`. `Commit.Transitions` lists the names of the microstep's transitions, in the order they ran, so a hook can record a reason with each move.
+- **`def.Complete(snap)`** returns a full snapshot from a partial one. Each region with no active leaf in it gets its initial entry, worked out as `Start` would but with no action run. History records are kept as given, once checked as `Restore` checks them. It errors on a snapshot it can't complete, such as two leaves in one region. `Restore` stays strict: an owner that persists only part of the configuration calls `Complete` first, so filling in is always a visible step.
+- **`def.LeafIn(snap, region)`** returns the active leaf inside `region`, for a hook that persists one region. `ok` is false when there's none, or when there's more than one, because `region` contains parallel states.
+- **`fsmslog`** is an `Observer` that logs to a `*slog.Logger`, with the logger passed in. Each microstep that committed is a line, at info unless `WithLevel` says otherwise: its event kind, transitions, and the leaves before and after. An unhandled event is a line at warn, and an ignored one at debug. `WithAttrs` adds attributes to every line, such as an agent's id.
+
+## Recipes
+
+Patterns an owner needs, with no machinery of their own.
+
+- **Facts a guard needs.** Guards are pure, so the owner loads outside facts before `Fire`: into the event, or into `m.Context()`. A fact needed only mid-chain is different. For example, the settling at a turn's end needs the open asks, the blockers and the ticket's status. There, the transition that reaches the decision emits an effect to fetch the facts and enters a state that waits for them. The fetch's outcome is an event carrying the facts, and that event's transition goes to the choice. In slop-bot, the turn region's `Settling` state is that wait.
+- **Time.** Actions have no clock, so an event that needs the time carries it: the owner sets `At time.Time` on the event before firing it, and an action copies it into the context, e.g. the time a state was entered. Tests then set the time too.
+- **Timers.** An entry action arms a generation, `gen := c.Timers.Arm(name)`, and emits `StartTimer{name, after, gen}`. The exit action disarms it and emits `StopTimer{name}`. The owner fires `Timeout{name, gen}` when the timer goes off. The transition on `Timeout` is guarded by `c.Timers.Current(ev.Name, ev.Gen)`, with an `Else` that ignores it. So a timer that fired just as it was stopped, or that was armed again, is dropped. `examples/connsup` is the worked version.
+- **Persisting one region.** A hook that stores only one region's leaf reads it with `LeafIn(c.To, region)`. On restart, it rebuilds the snapshot with `Complete`. Under "carry on, save later", the hook returns nil when the write fails, and the owner marks the record dirty and rewrites it later. The hook may keep values it derived, such as the leaf or the fields it meant to write. It must not keep the contexts, as `After` becomes the live one.
+- **Request and reply.** A caller that needs an answer, such as an attach that wants its plan or a reason it was refused, reads it from the result:
+  - the effects `Fire` returned
+  - the error
+  - `m.Context()` after `Fire`
+
+  A refusal is best decided by `Can(ev)` before firing, or by a transition that emits a `Refused{reason}` effect. Under `fsmactor`, the result's effects and the context stay on the actor's goroutine, so a call is answered by a `Reply` effect the actor routes to its caller instead. That can come from a later microstep, after asynchronous work. `fsmactor`'s design covers it.
+
 ## Errors
 
 These are sentinel errors, for checking with `errors.Is`. They wrap details: the state, the event kind, and the transitions involved.
@@ -533,7 +563,7 @@ stateDiagram-v2
 
 ## Project setup
 
-- **Code:** one package, `fsm`, plus `fsmtest` for the helpers. Go 1.27, generics throughout.
+- **Code:** the package `fsm`, plus `fsmtest` for test helpers and `fsmslog` for logging. Go 1.27, generics throughout.
 - **Quality tooling** (`CONTRIBUTING.md`): `test.sh` lints (any finding fails) and runs `go test -race`, fuzz seeds included; `quality.sh` ratchets coverage; `mutation.sh` ratchets mutation scores, weekly; `scan.sh` runs govulncheck and gitleaks. The tools are pinned in their own module, `tools/`, so the library takes no dependency on them.
 - **CI:** GitHub Actions run the same scripts, plus CodeQL, with actions pinned by SHA.
 - **Releases:** semver tags. slop-bot requires a tagged version, so it doesn't need a `replace`.
