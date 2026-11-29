@@ -9,10 +9,10 @@ import (
 // action and without calling the commit hook. It never quietly fixes an
 // impossible snapshot: it rejects it, with ErrInvalidSnapshot.
 func (d *Definition[S, K, E, C, F]) Restore(c C, snap *Snapshot[S], opts *Options[S, E]) (*Machine[S, K, E, C, F], error) {
-	m := d.New(c, opts)
 	if snap == nil {
 		return nil, fmt.Errorf("%w: no snapshot", ErrInvalidSnapshot)
 	}
+	m := d.New(c, opts)
 	active, err := d.configuration(snap.Leaves, d.root)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidSnapshot, err)
@@ -115,7 +115,7 @@ func (d *Definition[S, K, E, C, F]) restoreRecord(p int, ids []S) ([]int, error)
 				rec = append(rec, i)
 			}
 		}
-		return d.byOrder(rec), nil
+		return rec, nil // in document order, as the scan is
 	}
 	if len(ids) != 1 {
 		return nil, fmt.Errorf("shallow record for %v names %d states; it holds one direct child", pn.id, len(ids))

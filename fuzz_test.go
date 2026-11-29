@@ -150,17 +150,16 @@ func (r *fuzzRun) check() {
 	restored, err := r.def.Restore(m.Context().Clone(), snap, nil)
 	require.NoError(t, err, "the configuration and history records are legal")
 	require.Equal(t, m.Configuration(), restored.Configuration())
-	require.Equal(t, restored.active, m.active, "every ancestor of an active leaf is active, and nothing else is")
-	for i, n := range r.def.states {
-		if n.typ.pseudo() {
-			continue
-		}
+	// Through the public API only, so the engine's insides can change under
+	// it: Is over every state, pseudo-states included, which are never
+	// active.
+	for _, s := range r.def.States() {
+		require.Equal(t, m.Is(s), restored.Is(s), "every ancestor of an active leaf is active, and nothing else is: %s", s)
 		want := 0
-		if m.active[i] {
+		if m.Is(s) {
 			want = 1
 		}
-		require.Equal(t, want, m.Context().Balance[n.id], "entries and exits balance for %s", n.id)
-		require.Equal(t, m.active[i], m.Is(n.id))
+		require.Equal(t, want, m.Context().Balance[s], "entries and exits balance for %s", s)
 	}
 	require.Equal(t, r.commits, r.steps, "the observer saw exactly the commits that succeeded")
 }

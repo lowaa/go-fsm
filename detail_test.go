@@ -225,9 +225,9 @@ func TestDefineChecksBranches(t *testing.T) {
 		branch BranchSpec[string, ev, *tctx, string]
 		want   string
 	}{
-		"an unnamed action":          {BranchSpec[string, ev, *tctx, string]{To: "A", Do: []tact{{Fn: incAct().Fn}}}, "an action has no name"},
+		"an unnamed action":          {BranchSpec[string, ev, *tctx, string]{To: "A", Do: []tact{{Fn: incAct().Fn}}}, "branch 1: an action has no name"},
 		"an action with no function": {BranchSpec[string, ev, *tctx, string]{To: "A", Do: []tact{{Name: "x"}}}, `action "x" has no function`},
-		"a line break":               {BranchSpec[string, ev, *tctx, string]{Name: "a\nb", To: "A"}, "branch 0's Name has a line break"},
+		"a line break":               {BranchSpec[string, ev, *tctx, string]{Name: "a\nb", To: "A"}, "branch 1: its Name has a line break"},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -236,4 +236,28 @@ func TestDefineChecksBranches(t *testing.T) {
 			assert.ErrorContains(t, err, tc.want)
 		})
 	}
+}
+
+// Define names a route error's row, as transitions may share a name.
+func TestRouteErrorsNameTheRow(t *testing.T) {
+	s := regions()
+	s.Transitions = append(s.Transitions,
+		ttrans{Name: "crashed", From: "x1", On: "z", To: "x2"},
+		ttrans{Name: "crashed", From: "x2", On: "z", To: "x1"},
+	)
+	_, err := Define(s)
+	require.ErrorIs(t, err, ErrInvalidSpec)
+	assert.ErrorContains(t, err, "transition 4 (crashed): x1 and x2 are in different regions of P")
+	assert.ErrorContains(t, err, "transition 5 (crashed): x2 and x1 are in different regions of P")
+}
+
+// ErrAmbiguous names the transitions whose guards passed.
+func TestAmbiguityNamesTheTransitions(t *testing.T) {
+	s := counter()
+	s.Transitions[0].When = when(0)
+	s.Transitions = append(s.Transitions, ttrans{Name: "also go", From: "A", On: "go", When: when(0), To: "B"})
+	m := start(t, s)
+	_, err := m.Fire(context.Background(), ev{kind: "go"})
+	require.ErrorIs(t, err, ErrAmbiguous)
+	assert.ErrorContains(t, err, `2 guards on A for go: transition 0 (A --go--> B), transition 4 (also go)`)
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 )
 
 // step is one planned microstep: what it exits and enters, the transitions
@@ -30,7 +31,8 @@ type planned[S, K comparable, E HasKind[K], C, F any] struct {
 }
 
 func (m *Machine[S, K, E, C, F]) microstep(ctx context.Context, ev E, res *Result[E, F]) error {
-	sel, err := m.selectTransitions(ev)
+	view := m.view(m.active) // the guards', choosing and planning alike
+	sel, err := m.selectTransitions(ev, view)
 	if err != nil {
 		return err
 	}
@@ -40,7 +42,7 @@ func (m *Machine[S, K, E, C, F]) microstep(ctx context.Context, ev E, res *Resul
 		}
 		return fmt.Errorf("%w: event kind %v in %v", ErrUnhandled, ev.Kind(), m.Configuration())
 	}
-	st, err := m.plan(ev, sel)
+	st, err := m.plan(ev, sel, view)
 	if err != nil {
 		return err
 	}
@@ -55,8 +57,7 @@ func (m *Machine[S, K, E, C, F]) microstep(ctx context.Context, ev E, res *Resul
 
 // selectTransitions finds each active leaf's candidate, in document order,
 // counting a transition reached from several leaves once.
-func (m *Machine[S, K, E, C, F]) selectTransitions(ev E) ([]int, error) {
-	view := m.view(m.active)
+func (m *Machine[S, K, E, C, F]) selectTransitions(ev E, view View[S]) ([]int, error) {
 	seen := map[int]bool{}
 	var leaves, out []int
 	for i, on := range m.active {
@@ -65,8 +66,9 @@ func (m *Machine[S, K, E, C, F]) selectTransitions(ev E) ([]int, error) {
 		}
 	}
 	// In leaf order, as SCXML orders by atomic state: a transition reached
-	// from several leaves takes the place of the first.
-	for _, i := range m.def.byOrder(leaves) {
+	// from several leaves takes the place of the first. Index order is
+	// document order.
+	for _, i := range leaves {
 		ti, err := m.candidate(i, ev, view)
 		if err != nil {
 			return nil, err
@@ -98,21 +100,30 @@ func (m *Machine[S, K, E, C, F]) candidate(leaf int, ev E, view View[S]) (int, e
 // pick chooses among one state's transitions for a kind: the one whose guard
 // passes, or the Else. Guards must be exclusive, so two passing is an error.
 func (m *Machine[S, K, E, C, F]) pick(s int, idx []int, ev E, view View[S]) (int, error) {
-	chosen, passing, elseT := -1, 0, -1
+	chosen, elseT := -1, -1
+	var also []int // more transitions whose guards passed: only for the error
 	for _, i := range idx {
 		t := m.def.trans[i].spec
 		switch {
 		case t.Else:
 			elseT = i
 		case !t.When.set() || t.When.Fn(m.ctx, ev, view):
-			chosen = i
-			passing++
+			if chosen >= 0 {
+				also = append(also, i)
+			} else {
+				chosen = i
+			}
 		}
 	}
 	switch {
-	case passing > 1:
-		return -1, fmt.Errorf("%w: %d guards on %v for %v", ErrAmbiguous, passing, m.def.states[s].id, ev.Kind())
-	case passing == 1:
+	case len(also) > 0:
+		// By row, as two unnamed transitions can have the same name.
+		rows := []string{m.def.trans[chosen].owner}
+		for _, i := range also {
+			rows = append(rows, m.def.trans[i].owner)
+		}
+		return -1, fmt.Errorf("%w: %d guards on %v for %v: %s", ErrAmbiguous, len(rows), m.def.states[s].id, ev.Kind(), strings.Join(rows, ", "))
+	case chosen >= 0:
 		return chosen, nil
 	}
 	return elseT, nil
@@ -122,8 +133,7 @@ func (m *Machine[S, K, E, C, F]) pick(s int, idx []int, ev E, view View[S]) (int
 // through choices, their domains and exit sets, conflicts, the history the
 // exits record, and what's entered. It returns nil when only ignores were
 // chosen.
-func (m *Machine[S, K, E, C, F]) plan(ev E, sel []int) (*step[S, K, E, C, F], error) {
-	view := m.view(m.active)
+func (m *Machine[S, K, E, C, F]) plan(ev E, sel []int, view View[S]) (*step[S, K, E, C, F], error) {
 	var all []*planned[S, K, E, C, F]
 	for _, ti := range sel {
 		if t := m.def.trans[ti]; t.spec.Type != Ignore {
@@ -185,9 +195,9 @@ func (m *Machine[S, K, E, C, F]) domain(t *transition[S, K, E, C, F], target int
 	if a == t.from || a == target {
 		a = d.states[a].parent
 	}
-	for a >= 0 && d.states[a].typ != Composite {
-		a = d.states[a].parent
-	}
+	// a is a composite, or -1: Define rejects a route whose lca is a
+	// parallel state other than the source or target, and a parallel
+	// state's parent is never parallel, as regions are composites.
 	return a
 }
 
@@ -224,16 +234,7 @@ func (m *Machine[S, K, E, C, F]) beaten(p *planned[S, K, E, C, F], all []*planne
 
 func overlap(a, b []int) bool {
 	for _, x := range a {
-		if containsInt(b, x) {
-			return true
-		}
-	}
-	return false
-}
-
-func containsInt(xs []int, x int) bool {
-	for _, y := range xs {
-		if y == x {
+		if slices.Contains(b, x) {
 			return true
 		}
 	}
@@ -279,24 +280,36 @@ func (m *Machine[S, K, E, C, F]) build(ev E, kept []*planned[S, K, E, C, F]) *st
 // with a history state records what it had active. A deep record is the
 // active leaves below it; a shallow-only one, its active child.
 func (m *Machine[S, K, E, C, F]) record(exits []int) map[int][]int {
-	records := maps.Clone(m.records)
+	records := m.records // copied on the first write: most steps exit no history
+	copied := false
 	for _, c := range exits {
 		n := m.def.states[c]
 		if n.deepH < 0 && n.shallowH < 0 {
 			continue
 		}
-		var rec []int
-		for i, on := range m.active {
-			if !on || !m.def.inside(i, c) {
-				continue
-			}
-			if (n.deepH >= 0 && m.def.states[i].typ == Leaf) || (n.deepH < 0 && m.def.states[i].parent == c) {
-				rec = append(rec, i)
-			}
+		if !copied {
+			records, copied = maps.Clone(m.records), true
 		}
-		records[c] = m.def.byOrder(rec)
+		records[c] = m.recordOf(c)
 	}
 	return records
+}
+
+// recordOf is what composite c records as it's exited: its active leaves
+// for a deep history, its active child for a shallow one alone, in document
+// order, as the scan is.
+func (m *Machine[S, K, E, C, F]) recordOf(c int) []int {
+	deep := m.def.states[c].deepH >= 0
+	var rec []int
+	for i, on := range m.active {
+		if !on || !m.def.inside(i, c) {
+			continue
+		}
+		if (deep && m.def.states[i].typ == Leaf) || (!deep && m.def.states[i].parent == c) {
+			rec = append(rec, i)
+		}
+	}
+	return rec
 }
 
 // execute runs the step's actions on a copy of the context, commits, and only

@@ -113,10 +113,10 @@ func (m *Machine[S, K, E, C, F]) drain(ctx context.Context, res *Result[E, F], n
 }
 
 // Is reports whether s, or any state inside it, is active.
-func (m *Machine[S, K, E, C, F]) Is(s S) bool { return m.view(m.active).Is(s) }
+func (m *Machine[S, K, E, C, F]) Is(s S) bool { return m.def.is(m.active, s) }
 
 // Configuration is the active leaves, in document order.
-func (m *Machine[S, K, E, C, F]) Configuration() []S { return m.view(m.active).Configuration() }
+func (m *Machine[S, K, E, C, F]) Configuration() []S { return m.def.leaves(m.active) }
 
 // Context is the current context. Each commit replaces it, so call it each
 // time rather than keeping the pointer. It panics during Fire: inside the
@@ -135,11 +135,12 @@ func (m *Machine[S, K, E, C, F]) Can(ev E) bool {
 	if !m.started {
 		return false
 	}
-	sel, err := m.selectTransitions(ev)
+	view := m.view(m.active)
+	sel, err := m.selectTransitions(ev, view)
 	if err != nil || len(sel) == 0 {
 		return false
 	}
-	_, err = m.plan(ev, sel)
+	_, err = m.plan(ev, sel, view)
 	return err == nil
 }
 
@@ -147,10 +148,10 @@ func (m *Machine[S, K, E, C, F]) Can(ev E) bool {
 func (m *Machine[S, K, E, C, F]) Snapshot() *Snapshot[S] { return m.snapshot(m.active, m.records) }
 
 func (m *Machine[S, K, E, C, F]) snapshot(active []bool, records map[int][]int) *Snapshot[S] {
-	s := &Snapshot[S]{Leaves: m.view(active).Configuration(), History: map[S][]S{}}
+	s := &Snapshot[S]{Leaves: m.def.leaves(active), History: map[S][]S{}}
 	for p, rec := range records {
 		ids := make([]S, len(rec))
-		for i, r := range m.def.byOrder(rec) {
+		for i, r := range rec { // kept in document order
 			ids[i] = m.def.states[r].id
 		}
 		s.History[m.def.states[p].id] = ids
@@ -168,21 +169,21 @@ type config[S, K comparable, E HasKind[K], C Cloner[C], F any] struct {
 	active []bool
 }
 
-func (c *config[S, K, E, C, F]) Is(s S) bool {
-	i, ok := c.def.index[s]
-	return ok && c.active[i]
+func (c *config[S, K, E, C, F]) Is(s S) bool        { return c.def.is(c.active, s) }
+func (c *config[S, K, E, C, F]) Configuration() []S { return c.def.leaves(c.active) }
+
+func (d *Definition[S, K, E, C, F]) is(active []bool, s S) bool {
+	i, ok := d.index[s]
+	return ok && active[i]
 }
 
-func (c *config[S, K, E, C, F]) Configuration() []S {
-	var leaves []int
-	for i, on := range c.active {
-		if on && c.def.states[i].typ == Leaf {
-			leaves = append(leaves, i)
+// leaves is the active leaves' IDs, in document order, which is index order.
+func (d *Definition[S, K, E, C, F]) leaves(active []bool) []S {
+	out := []S{} // never nil: a persisted empty snapshot's Leaves is [], not null
+	for i, on := range active {
+		if on && d.states[i].typ == Leaf {
+			out = append(out, d.states[i].id)
 		}
-	}
-	out := make([]S, 0, len(leaves))
-	for _, i := range c.def.byOrder(leaves) {
-		out = append(out, c.def.states[i].id)
 	}
 	return out
 }

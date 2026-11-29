@@ -1,6 +1,7 @@
 package fsm
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -51,4 +52,19 @@ func TestRestoreRejects(t *testing.T) {
 			assert.ErrorContains(t, err, tt.want)
 		})
 	}
+}
+
+// An empty configuration is an empty list, never nil, so a persisted
+// snapshot of an unstarted machine says [] rather than null.
+func TestAnEmptyConfigurationIsntNil(t *testing.T) {
+	m := define(t, counter()).New(&tctx{}, nil)
+	assert.Equal(t, []string{}, m.Configuration())
+	b, err := json.Marshal(m.Snapshot())
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"Leaves": [], "History": {}}`, string(b))
+}
+
+func TestCanBeforeStartIsFalse(t *testing.T) {
+	m := define(t, counter()).New(&tctx{}, nil)
+	assert.False(t, m.Can(ev{kind: "go"}), "nothing is active to handle it")
 }

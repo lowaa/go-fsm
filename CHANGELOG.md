@@ -2,6 +2,20 @@
 
 What each release changed. A **breaking** change says how to move to it. Before 1.0, a minor release may break the API. The design behind each change is in `docs/design.md` (its Decisions) and `docs/fsmactor.md`.
 
+## v0.6.1
+
+### Changed
+- **Errors say more.**
+  - `Define`'s route errors name the transition's row, as names needn't be unique.
+  - Branch errors number branches from 1, as the diagram and `Taken` do, and name the branch.
+  - `ErrAmbiguous` lists the transitions whose guards passed, by row.
+
+  Code that matches error text, rather than using `errors.Is`, may need updating.
+- **A `Fire` allocates about a quarter less:** 25 allocations rather than 33, and 40 rather than 58 with a commit hook. States are numbered in document order when compiled, so the engine sorts less.
+
+### Fixed
+- **Five documented `Define` rules are now tested:** a choice with children, an unknown `Initial`, a history root, an unknown history `Default`, and a choice's own transitions. All five were already enforced.
+
 ## v0.6.0
 
 ### Breaking

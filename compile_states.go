@@ -6,7 +6,8 @@ import (
 )
 
 func (b *builder[S, K, E, C, F]) compileStates() {
-	for i, n := range b.def.states {
+	for _, i := range b.declared { // so problems come in declaration order
+		n := b.def.states[i]
 		b.checkActions(n.entry, n.id)
 		b.checkActions(n.exit, n.id)
 		b.checkStateFields(n)
@@ -89,17 +90,18 @@ func (b *builder[S, K, E, C, F]) compileChoice(n *node[S, E, C, F]) {
 	}
 	last := len(n.spec.Branches) - 1
 	for j, br := range n.spec.Branches {
-		owner := n.id
+		// Numbered from 1, as the diagram, the listing and Taken number them.
+		owner := fmt.Sprintf("choice %v branch %d", n.id, j+1)
 		b.checkGuard(br.When, owner)
 		switch {
 		case j < last && !br.When.set():
-			b.fail("choice %v: branch %d has no guard, but only the last may go without", n.id, j)
+			b.fail("%s has no guard, but only the last may go without", owner)
 		case j == last && br.When.set():
-			b.fail("choice %v: its last branch has a guard; the last must have none, so the choice is total", n.id)
+			b.fail("%s, the last, has a guard; the last must have none, so the choice is total", owner)
 		}
 		b.checkActions(br.Do, owner)
 		if strings.ContainsAny(br.Name, "\r\n") {
-			b.fail("choice %v: branch %d's Name has a line break, which would split the diagram and the listing", n.id, j)
+			b.fail("%s: its Name has a line break, which would split the diagram and the listing", owner)
 		}
 		name := br.Name
 		if name == "" {
