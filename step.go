@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 )
 
 // step is one planned microstep: what it exits and enters, the transitions
@@ -100,21 +101,29 @@ func (m *Machine[S, K, E, C, F]) candidate(leaf int, ev E, view View[S]) (int, e
 // passes, or the Else. Guards must be exclusive, so two passing is an error.
 func (m *Machine[S, K, E, C, F]) pick(s int, idx []int, ev E, view View[S]) (int, error) {
 	chosen, elseT := -1, -1
-	var passing []string // the transitions whose guards passed, for the error
+	var also []int // more transitions whose guards passed: only for the error
 	for _, i := range idx {
 		t := m.def.trans[i].spec
 		switch {
 		case t.Else:
 			elseT = i
 		case !t.When.set() || t.When.Fn(m.ctx, ev, view):
-			chosen = i
-			passing = append(passing, m.def.trans[i].name)
+			if chosen >= 0 {
+				also = append(also, i)
+			} else {
+				chosen = i
+			}
 		}
 	}
 	switch {
-	case len(passing) > 1:
-		return -1, fmt.Errorf("%w: %d guards on %v for %v: %q", ErrAmbiguous, len(passing), m.def.states[s].id, ev.Kind(), passing)
-	case len(passing) == 1:
+	case len(also) > 0:
+		// By row, as two unnamed transitions can have the same name.
+		rows := []string{m.def.trans[chosen].owner}
+		for _, i := range also {
+			rows = append(rows, m.def.trans[i].owner)
+		}
+		return -1, fmt.Errorf("%w: %d guards on %v for %v: %s", ErrAmbiguous, len(rows), m.def.states[s].id, ev.Kind(), strings.Join(rows, ", "))
+	case chosen >= 0:
 		return chosen, nil
 	}
 	return elseT, nil
@@ -280,9 +289,6 @@ func (m *Machine[S, K, E, C, F]) record(exits []int) map[int][]int {
 		}
 		if !copied {
 			records, copied = maps.Clone(m.records), true
-			if records == nil {
-				records = map[int][]int{}
-			}
 		}
 		records[c] = m.recordOf(c)
 	}

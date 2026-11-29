@@ -170,8 +170,8 @@ func (b *builder[S, K, E, C, F]) checkRoutes() {
 		}
 	}
 	// A choice nothing targets is still checked for cycles.
-	for i, n := range b.def.states {
-		if n.typ == Choice {
+	for _, i := range b.declared {
+		if b.def.states[i].typ == Choice {
 			b.routes(i, map[int]bool{}, cycles)
 		}
 	}

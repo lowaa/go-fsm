@@ -8,7 +8,7 @@ What each release changed. A **breaking** change says how to move to it. Before 
 - **Errors say more.**
   - `Define`'s route errors name the transition's row, as names needn't be unique.
   - Branch errors number branches from 1, as the diagram and `Taken` do, and name the branch.
-  - `ErrAmbiguous` lists the transitions whose guards passed.
+  - `ErrAmbiguous` lists the transitions whose guards passed, by row.
 
   Code that matches error text, rather than using `errors.Is`, may need updating.
 - **A `Fire` allocates about a quarter less:** 25 allocations rather than 33, and 40 rather than 58 with a commit hook. States are numbered in document order when compiled, so the engine sorts less.

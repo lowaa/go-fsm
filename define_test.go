@@ -169,8 +169,8 @@ func TestDefineChoices(t *testing.T) {
 		want string
 	}{
 		"no branches":            {choices(), "has no branches"},
-		"a guarded last branch":  {choices(BranchSpec[string, ev, *tctx, string]{When: g, To: "A"}), "last branch has a guard"},
-		"an unguarded early one": {choices(BranchSpec[string, ev, *tctx, string]{To: "A"}, BranchSpec[string, ev, *tctx, string]{To: "B"}), "only the last may go without"},
+		"a guarded last branch":  {choices(BranchSpec[string, ev, *tctx, string]{When: g, To: "A"}), "choice X branch 1, the last, has a guard"},
+		"an unguarded early one": {choices(BranchSpec[string, ev, *tctx, string]{To: "A"}, BranchSpec[string, ev, *tctx, string]{To: "B"}), "choice X branch 1 has no guard, but only the last"},
 		"a cycle": {func() *tspec {
 			s := choices(BranchSpec[string, ev, *tctx, string]{When: g, To: "Y"}, BranchSpec[string, ev, *tctx, string]{To: "A"})
 			s.States = append(s.States, tstate{ID: "Y", Parent: "Root", Type: Choice, Branches: []BranchSpec[string, ev, *tctx, string]{{When: g, To: "X"}, {To: "B"}}})
@@ -333,6 +333,23 @@ func TestDefineReportsProblemsInDeclarationOrder(t *testing.T) {
 	msg := first.Error()
 	assert.Less(t, strings.Index(msg, "A1 has"), strings.Index(msg, "A2 has"))
 	assert.Less(t, strings.Index(msg, "A2 has"), strings.Index(msg, "B has"))
+}
+
+// A state's problems come in the order the states were declared too, not
+// the tree's order: Late is declared before A, though A comes first in the
+// tree.
+func TestDefineReportsStateProblemsInDeclarationOrder(t *testing.T) {
+	s := &tspec{Root: "Root", States: []tstate{
+		comp("Root", "", "A"),
+		{ID: "Late", Parent: "A", Initial: "A"},
+		{ID: "A", Parent: "Root", Type: Composite},
+	}}
+	_, err := Define(s)
+	require.Error(t, err)
+	msg := err.Error()
+	require.Contains(t, msg, "leaf Late")
+	require.Contains(t, msg, "composite A has no Initial")
+	assert.Less(t, strings.Index(msg, "leaf Late"), strings.Index(msg, "composite A has no Initial"))
 }
 
 // A definition is a copy: changing the spec it was made from, down to the

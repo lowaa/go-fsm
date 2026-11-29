@@ -112,6 +112,10 @@ type builder[State, Kind comparable, Event HasKind[Kind], Ctx Cloner[Ctx], Effec
 	spec *Spec[State, Kind, Event, Ctx, Effect]
 	def  *Definition[State, Kind, Event, Ctx, Effect]
 	errs []error
+	// declared is the states' indices in the order they were declared, for
+	// the checks that report problems state by state, once renumber has
+	// made indices document order.
+	declared []int
 }
 
 func (b *builder[S, K, E, C, F]) fail(format string, args ...any) {
@@ -228,8 +232,10 @@ func (b *builder[S, K, E, C, F]) orderStates() {
 func (b *builder[S, K, E, C, F]) renumber() {
 	d := b.def
 	states := make([]*node[S, E, C, F], len(d.states))
-	for _, n := range d.states {
+	b.declared = make([]int, len(d.states))
+	for old, n := range d.states {
 		states[n.order] = n
+		b.declared[old] = n.order
 	}
 	at := func(old int) int { return d.states[old].order }
 	for _, n := range d.states {

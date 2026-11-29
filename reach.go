@@ -114,8 +114,8 @@ func (b *builder[S, K, E, C, F]) checkReachability() {
 	plain := newReach(b.def)
 	plain.enter(b.def.root)
 	plain.run()
-	for i, n := range b.def.states {
-		if n.unused && plain.marked[i] {
+	for _, i := range b.declared { // problems in declaration order
+		if n := b.def.states[i]; n.unused && plain.marked[i] {
 			b.fail("state %v is marked Unused but is reachable; remove the marker", n.id)
 		}
 	}
@@ -127,8 +127,8 @@ func (b *builder[S, K, E, C, F]) checkReachability() {
 		}
 	}
 	seeded.run()
-	for i, n := range b.def.states {
-		if !seeded.marked[i] {
+	for _, i := range b.declared {
+		if n := b.def.states[i]; !seeded.marked[i] {
 			b.fail("state %v can't be reached from the initial configuration; mark it Unused while it's being written", n.id)
 		}
 	}

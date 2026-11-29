@@ -259,5 +259,5 @@ func TestAmbiguityNamesTheTransitions(t *testing.T) {
 	m := start(t, s)
 	_, err := m.Fire(context.Background(), ev{kind: "go"})
 	require.ErrorIs(t, err, ErrAmbiguous)
-	assert.ErrorContains(t, err, `2 guards on A for go: ["A --go--> B" "also go"]`)
+	assert.ErrorContains(t, err, `2 guards on A for go: transition 0 (A --go--> B), transition 4 (also go)`)
 }
