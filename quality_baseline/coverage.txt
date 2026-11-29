@@ -1,9 +1,10 @@
 # Per-package statement coverage (percent), ratcheted by `ratchet coverage`.
 # A score may rise; a fall of more than 0.1 points fails.
 
-. 98.6
-./examples/connsup 97.4
+. 98.8
+./examples/connsup 97.7
 ./examples/telephone 97.1
 ./examples/telephone/cmd/telephone 90.3
+./fsmslog 100.0
 ./fsmtest 99.5
-total 97.9
+total 98.2
