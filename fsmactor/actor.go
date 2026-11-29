@@ -189,7 +189,8 @@ func (a *Actor[S, K, E, C, F]) fire(ctx context.Context, env *envelope[E]) {
 }
 
 // runBetween runs an Inspect's or a Later's function. One taken as Close
-// began is dropped instead, so a Later never begins after Close.
+// began is dropped instead, so a Later never begins once the loop has seen
+// Close cancel the actor's context.
 func (a *Actor[S, K, E, C, F]) runBetween(ctx context.Context, env *envelope[E]) {
 	if ctx.Err() != nil {
 		a.drop(env)

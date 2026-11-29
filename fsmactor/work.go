@@ -143,7 +143,8 @@ func (w *Work[S, E, C]) After(d time.Duration, ev E) {
 // an event, so there is no Fire, no reply and no AfterEvent. It gets the
 // current view and context, which it must not keep or change, and w, to
 // schedule more, such as a longer backoff. The timer is tracked and stopped at
-// Close, and fn never begins after Close. It queues like an event, so it waits
+// Close, and fn never begins once the loop has seen Close cancel the
+// actor's context: one the loop has already begun finishes. It queues like an event, so it waits
 // behind events held for a retry. Like AfterEvent, fn may Post to the actor,
 // but must not Call or Inspect it, which would wait for its own goroutine.
 func (w *Work[S, E, C]) Later(d time.Duration, fn func(ctx context.Context, v fsm.View[S], c C, w *Work[S, E, C])) {

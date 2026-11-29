@@ -117,7 +117,8 @@ func (w *Work[State, Event, Ctx]) After(d time.Duration, ev Event)
 // between events: the owner's own work, which never reaches the machine. It
 // isn't an event: no Fire, no replies, no AfterEvent. fn gets the current
 // view and context, read-only, and w to schedule more. The timer is tracked
-// and stopped at Close, and fn never begins after Close.
+// and stopped at Close, and fn never begins once the loop has seen Close
+// cancel the actor's context.
 func (w *Work[State, Event, Ctx]) Later(d time.Duration, fn func(ctx context.Context, v fsm.View[State], c Ctx, w *Work[State, Event, Ctx]))
 
 // Reply answers a call. An effect value implementing Replier is routed to the
@@ -232,7 +233,7 @@ The design above was silent on these, or, in two places, couldn't be built as wr
 **`Later`**
 - **It queues like an event,** at the back of the mailbox when it falls due, so it runs after the event in hand and before events posted after it fell due. It waits behind events held for a retry, as `Inspect` does. It isn't refused for room in a bounded mailbox, being the actor's own.
 - **`fn`'s `ctx` is the actor's.** It is cancelled at `Close`.
-- **It never begins after `Close`.** `Close` stops its timer. A call that lost the race to `Stop` posts nothing. One already queued is dropped with the mailbox, and one taken as `Close` cancels the actor's context is dropped instead of run. One running when `Close` is called finishes, as the event in hand does.
+- **It never begins once the loop has seen `Close` cancel the actor's context.** `Close` stops its timer. A call that lost the race to `Stop` posts nothing. One already queued is dropped with the mailbox, and one the loop takes as `Close` cancels the actor's context is dropped instead of run. One the loop has begun before that finishes, as the event in hand does.
 
 **Calls and replies**
 - **A `CallID` from a previous actor never matches.** Each actor starts its ids at a random 64-bit value (from `crypto/rand`), not at 1. An owner keeps a deferred call's id in the context, and the commit hook saves it, so after a restart a restored context can still name a call of the old actor. With ids that restarted at 1, a reply the machine then sends for it would reach an unrelated caller of the new actor; now it names no call, and is discarded.
@@ -259,7 +260,7 @@ The design above was silent on these, or, in two places, couldn't be built as wr
 - **Cleanup that is owed still runs, and can still do its work.** An `AfterScope` registered before `Close` runs once the work returns, and `Done` waits for it. Its context isn't the actor's, which `Close` cancels at once, or the design's own example, a `git worktree remove` after a cancelled `git worktree add`, would fail at shutdown. It is `context.WithoutCancel` of the actor's, so it keeps its values, and it ends when the `ctx` given to `Close` is done, or at `Done`. Its event is dropped.
 - **After `Close`, `Work` starts nothing:** `Go`, `GoScoped`, `AfterScope`, `After` and `Later` do nothing.
 - **A timer whose `Stop` lost the race** against its call posts nothing after `Close`, and `Done` waits for a call that had begun.
-- **`Clock`** is `AfterFunc(d, f) Timer`, with `Timer` an interface with `Stop() bool`, as `time.AfterFunc` returns. `AfterFunc` must not call `f` before it returns.
+- **`Clock`** is `AfterFunc(d, f) Timer`, with `Timer` an interface with `Stop() bool`, as `time.AfterFunc` returns. The actor holds a lock across `AfterFunc` and `Stop` that `f` takes too, so `AfterFunc` must not call `f` before it returns, and neither it nor `Stop` may wait for an `f` that is running, as a clock that calls `f` under a lock of its own would. `time.AfterFunc` does neither.
 
 **Starting, running and closing**
 - **`Run` starts the machine** with `Config.Start`, unless `Start` returns `ErrStarted` (a `Restore`d machine). The result is handled like an event's, and `AfterEvent` runs after it.
