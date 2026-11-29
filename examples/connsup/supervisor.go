@@ -119,11 +119,10 @@ type Supervisor struct {
 	status   Status
 
 	// fatal is a failure no retry mends, which ends Run. Only the actor
-	// writes it, before it cancels Run's context.
+	// writes it, before it stops the actor.
 	fatal error
-	stop  context.CancelFunc
 
-	lifeMu   sync.Mutex // guards ran, closed and stop
+	lifeMu   sync.Mutex // guards ran and closed
 	ran      bool
 	closed   bool
 	finished chan struct{} // closed when Run returns
@@ -179,8 +178,6 @@ func (s *Supervisor) Run(ctx context.Context) error {
 		return err
 	}
 	defer close(s.finished)
-	ctx, s.stop = context.WithCancel(ctx)
-	defer s.stop()
 	err = s.actor.Run(ctx)
 	// Run returns once the loop has; the work it tracked may still be
 	// finishing, and may still be adding connections.
@@ -243,7 +240,8 @@ func (s *Supervisor) onError(ev Event, err error) {
 	if s.fatal == nil {
 		s.fatal = fmt.Errorf("connsup: fire %v: %w", ev.Kind(), err)
 	}
-	s.stop()
+	// Stop, not Close: this is the actor's own goroutine.
+	s.actor.Stop()
 }
 
 // afterEvent publishes the status, reports the step, and, when saving later,
