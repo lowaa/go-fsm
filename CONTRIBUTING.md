@@ -17,6 +17,7 @@ The scripts, the linters and their rules are [go-quality](https://github.com/low
 - Use testify.
 - Do a negative run of every non-trivial test: break the code, and watch the test fail.
 - Synchronise on events, locks or channels, never on timing.
+- **Golden files** (`testdata/`) are generated: `go test -run TestGolden -update` for the diagram and listing, `go test -run TestTrace -update` for the engine's trace. A trace that changes means the engine's behaviour changed: regenerate it only when that's the point of the change, in its own commit, saying why. A refactor or a speed-up must leave it as it is.
 
 ## Dependencies
 
