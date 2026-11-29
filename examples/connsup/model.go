@@ -123,11 +123,13 @@ func (Timeout) Kind() Kind { return KindTimeout }
 // Effect is work the machine asks its owner to do.
 type Effect interface{ effect() }
 
-// Dial asks for a connection. Its outcome is a Dialled or DialFailed.
+// Dial asks for a connection. Its outcome is a Dialled or DialFailed. The
+// dial is the Connecting state's work: leaving Connecting cancels it.
 type Dial struct{ Attempt int }
 
 // Ping asks for a ping over the connection that dial Attempt made. Its
-// outcome is a Pinged or PingFailed.
+// outcome is a Pinged or PingFailed. The ping is the Pinging state's work:
+// leaving Pinging cancels it.
 type Ping struct{ Seq, Attempt int }
 
 // CloseConn asks for the connection that dial Attempt made to be closed,
@@ -137,37 +139,19 @@ type CloseConn struct {
 	Reason  string
 }
 
-// CancelDial asks for the context of dial Attempt to be cancelled. The machine
-// asks when it leaves Connecting, so a dial that outlives its attempt (a
-// timeout, a Stop) doesn't run on until the owner shuts down. A dial that
-// already succeeded keeps its connection: cancelling only ends work in flight.
-type CancelDial struct{ Attempt int }
-
-// CancelPing asks for the context of ping Seq to be cancelled, as CancelDial
-// does for a dial, when the machine leaves Pinging.
-type CancelPing struct{ Seq int }
-
-// StartTimer asks for a Timeout{Name, Gen} after After.
+// StartTimer asks for a Timeout{Name, Gen} after After. There is no stopping
+// it: the state that armed it disarms its generation when it's left, and the
+// Timeout it delivers then is stale, and ignored.
 type StartTimer struct {
 	Name  TimerName
 	After time.Duration
 	Gen   int
 }
 
-// StopTimer asks for the named timer to be stopped.
-type StopTimer struct{ Name TimerName }
-
-// Notify tells observers the new status.
-type Notify struct{ Status Status }
-
 func (Dial) effect()       {}
 func (Ping) effect()       {}
-func (CancelDial) effect() {}
-func (CancelPing) effect() {}
 func (CloseConn) effect()  {}
 func (StartTimer) effect() {}
-func (StopTimer) effect()  {}
-func (Notify) effect()     {}
 
 // Phase is what an observer needs to know of the machine's state.
 type Phase int
@@ -217,8 +201,8 @@ var DefaultPolicy = Policy{
 }
 
 // Context is the machine's data. It is plain values and maps, so Clone is
-// deep, and anything with a lifetime (connections, timers) stays out in the
-// runner.
+// deep, and anything with a lifetime (connections, work, timers) stays out in
+// the runner and the actor.
 type Context struct {
 	Policy   Policy
 	Attempt  int // the latest dial, never reset: an outcome is stale if it differs

@@ -11,6 +11,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/lowaa/go-fsm"
 )
 
 var errBoom = errors.New("boom")
@@ -29,7 +31,6 @@ type fakeTimer struct {
 	seq     int
 	f       func()
 	pending bool
-	onStop  func() // called by Stop, if set
 }
 
 func (c *fakeClock) AfterFunc(d time.Duration, f func()) Timer {
@@ -46,9 +47,6 @@ func (t *fakeTimer) Stop() bool {
 	was := t.pending
 	t.pending = false
 	t.c.mu.Unlock()
-	if t.onStop != nil {
-		t.onStop()
-	}
 	return was
 }
 
@@ -167,10 +165,13 @@ func (d *fakeDialer) Dial(ctx context.Context, addr string) (Conn, error) {
 func (c *dialCall) succeed(conn Conn) { c.reply <- dialReply{conn: conn} }
 func (c *dialCall) fail(err error)    { c.reply <- dialReply{err: err} }
 
-// fakeConn hands each Ping to the test, as fakeDialer does Dial.
+// fakeConn hands each Ping to the test, as fakeDialer does Dial. Each Close
+// is also sent on closing, as the runner closes a connection on a goroutine
+// of the actor's once its ping has returned.
 type fakeConn struct {
 	pings    chan *pingCall
 	closes   atomic.Int32
+	closing  chan struct{}
 	inflight atomic.Int32
 
 	// stubborn and release are as for fakeDialer.
@@ -186,7 +187,7 @@ type pingCall struct {
 }
 
 func newFakeConn() *fakeConn {
-	return &fakeConn{pings: make(chan *pingCall), release: make(chan struct{})}
+	return &fakeConn{pings: make(chan *pingCall), closing: make(chan struct{}, 4), release: make(chan struct{})}
 }
 
 func (c *fakeConn) releaseAll() { c.once.Do(func() { close(c.release) }) }
@@ -217,6 +218,7 @@ func (c *fakeConn) Ping(ctx context.Context) error {
 
 func (c *fakeConn) Close() error {
 	c.closes.Add(1)
+	c.closing <- struct{}{}
 	return nil
 }
 
@@ -225,16 +227,22 @@ func (c *pingCall) fail(err error)   { c.reply <- err }
 func (c *fakeConn) closed() bool     { return c.closes.Load() > 0 }
 func (c *fakeConn) closedOnce() bool { return c.closes.Load() == 1 }
 
-// fakeStore records what it was asked to save, and fails when told to.
+// fakeStore records what it was asked to save, and fails when told to. Each
+// try, failed or not, is also sent on tries, for a test to wait on a rewrite
+// that runs on the actor's clock.
 type fakeStore struct {
 	mu    sync.Mutex
 	err   error
 	saved []Status
+	tries chan Status
 }
+
+func newFakeStore() *fakeStore { return &fakeStore{tries: make(chan Status, 64)} }
 
 func (s *fakeStore) Save(_ context.Context, st Status) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.tries <- st
 	if s.err != nil {
 		return s.err
 	}
@@ -283,16 +291,21 @@ type rig struct {
 
 func newRig(t *testing.T, withStore bool) *rig {
 	t.Helper()
+	return newRigSaving(t, withStore, RefuseTheMove)
+}
+
+func newRigSaving(t *testing.T, withStore bool, saving Saving) *rig {
+	t.Helper()
 	r := &rig{
 		t: t, clock: &fakeClock{}, dialer: newFakeDialer(),
 		steps: make(chan Step, 256), done: make(chan error, 1),
 	}
 	cfg := &Config{
 		Addr: "example:1", Dialer: r.dialer, Clock: r.clock, Policy: testPolicy,
-		CommitRetry: testRetry, Processed: func(s Step) { r.steps <- s },
+		CommitRetry: testRetry, Saving: saving, Processed: func(s Step) { r.steps <- s },
 	}
 	if withStore {
-		r.store = &fakeStore{}
+		r.store = newFakeStore()
 		cfg.Store = r.store
 	}
 	r.sup = New(cfg)
@@ -324,12 +337,90 @@ func recv[T any](t *testing.T, ch <-chan T, what string) T {
 	}
 }
 
-// expect reads the actor's next step and checks the event it handled.
+// none checks nothing is waiting on ch now.
+func none[T any](t *testing.T, ch <-chan T, what string) {
+	t.Helper()
+	select {
+	case v := <-ch:
+		t.Fatalf("unexpected %s: %v", what, v)
+	default:
+	}
+}
+
+// expect reads the actor's next step and checks the event it handled. A
+// stopped timer still goes off, and its stale Timeout is ignored, so those
+// steps are skipped: expectIgnored reads one when a test is about them.
 func (r *rig) expect(kind Kind) Step {
+	r.t.Helper()
+	for {
+		s := recv(r.t, r.steps, "step")
+		if s.Ignored && s.Event.Kind() == KindTimeout {
+			continue
+		}
+		require.Equal(r.t, kind, s.Event.Kind(), "handled %#v", s.Event)
+		return s
+	}
+}
+
+func (r *rig) expectIgnored(kind Kind) {
 	r.t.Helper()
 	s := recv(r.t, r.steps, "step")
 	require.Equal(r.t, kind, s.Event.Kind(), "handled %#v", s.Event)
-	return s
+	assert.True(r.t, s.Ignored, "%#v is ignored", s.Event)
+}
+
+func (r *rig) start() {
+	r.t.Helper()
+	require.NoError(r.t, r.sup.Start())
+}
+
+func (r *rig) stop() {
+	r.t.Helper()
+	require.NoError(r.t, r.sup.Stop())
+}
+
+func (r *rig) post(ev Event) {
+	r.t.Helper()
+	require.NoError(r.t, r.sup.post(ev))
+}
+
+// inspect waits for the actor to handle everything queued, and reads its
+// context. It queues like an event, so not while events are held.
+func (r *rig) inspect(fn func(c *Context)) {
+	r.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), failAfter)
+	defer cancel()
+	require.NoError(r.t, r.sup.actor.Inspect(ctx, func(_ fsm.View[State], c *Context) { fn(c) }))
+}
+
+var allTimers = []TimerName{TimerConnect, TimerBackoff, TimerHeartbeat, TimerPingTimeout}
+
+// armed checks which of the machine's timers are current. A timer it stopped
+// may still be pending on the clock, but its Timeout will be stale.
+func (r *rig) armed(want ...TimerName) {
+	r.t.Helper()
+	var got []TimerName
+	r.inspect(func(c *Context) {
+		for _, name := range allTimers {
+			if _, ok := c.Timers.Gen(name); ok {
+				got = append(got, name)
+			}
+		}
+	})
+	assert.ElementsMatch(r.t, want, got, "armed timers")
+}
+
+// retrying checks the actor's commit retry is waiting on the clock.
+func (r *rig) retrying() {
+	r.t.Helper()
+	assert.Contains(r.t, r.clock.Pending(), testRetry, "the retry's wait")
+}
+
+// closed waits for conn to be closed, and checks it was closed once.
+func (r *rig) closed(conn *fakeConn) {
+	r.t.Helper()
+	recv(r.t, conn.closing, "close of the connection")
+	assert.True(r.t, conn.closedOnce())
 }
 
 func (r *rig) nextDial() *dialCall {
@@ -347,11 +438,6 @@ func (r *rig) phase(want Phase) {
 	assert.Equal(r.t, want, r.sup.Status().Phase)
 }
 
-func (r *rig) pending(want ...time.Duration) {
-	r.t.Helper()
-	assert.Equal(r.t, want, r.clock.Pending())
-}
-
 // advance moves the clock and reads the steps of the events it fires.
 func (r *rig) advance(d time.Duration, fired ...Kind) {
 	r.t.Helper()
@@ -364,7 +450,7 @@ func (r *rig) advance(d time.Duration, fired ...Kind) {
 // connect takes the supervisor from stopped to connected over a new conn.
 func (r *rig) connect() *fakeConn {
 	r.t.Helper()
-	r.sup.Start()
+	r.start()
 	r.expect(KindStart)
 	conn := newFakeConn()
 	r.nextDial().succeed(conn)

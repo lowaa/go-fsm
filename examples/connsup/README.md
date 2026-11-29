@@ -4,20 +4,26 @@ A connection supervisor, as an example of go-fsm. It keeps a connection up: it d
 
 ## How it is split
 
+The machine decides, and `fsmactor` runs it.
+
 - **The machine** (`machine.go`, `model.go`) is a go-fsm definition. It decides, and never does. Its actions change a copy of the context and emit effects, and can't fail (`docs/design.md`, "Actions and effects").
-- **The actor** (`supervisor.go`) owns the machine: one goroutine reads events from a mailbox, fires them, and hands the effects to the runner.
-- **The runner** (`runner.go`) does the effects. `Dial` and `Ping` run in goroutines, and their outcome is posted back to the mailbox as `Dialled`, `DialFailed`, `Pinged` or `PingFailed`. A failure is an event like any other: it goes to the `Retry` choice. `StartTimer` and `StopTimer` go to the injected `Clock`, and a timer going off posts a `Timeout`.
+- **The actor** is an `fsmactor.Actor` (`supervisor.go`). Its one goroutine takes events from the mailbox, fires them, and hands the effects to the runner. It tracks every goroutine the work starts, and `Close` waits for them. After each event, its `AfterEvent` hook publishes the status, read from the configuration and the context, so `Status` never waits behind a busy mailbox. `Supervisor` wraps it: `Start` and `Stop` post, and `Run` and `Close` run and stop the actor, then close any connection left over.
+- **The runner** (`runner.go`) is the actor's `fsmactor.Runner`. `Dial` and `Ping` run as work scoped to the state that asked for them (`w.GoScoped`), and their outcome is posted back as `Dialled`, `DialFailed`, `Pinged` or `PingFailed`. A failure is an event like any other: it goes to the `Retry` choice. `StartTimer` is `w.After`, on the injected `Clock`, posting a `Timeout`.
+- **The saver** (`saver.go`) is the commit hook, which saves the status to the `Store` before each move takes effect, and under `SaveLater` the rewrite of a status it couldn't save.
 
 Everything outside the process (`Dialer`, `Conn`, `Clock`, `Store`) is an interface in `ports.go`, so the tests use fakes and no real time.
 
 ## What it shows
 
-- **Moore timers.** A state's entry action starts its timer, and its exit action stops it, so the timer is right however the state is left. `Stop` is one transition on `Running`: the exits of whatever is active stop every timer and close the connection.
-- **Stale timeouts.** A timer that is stopped after it fired still delivers. Each `StartTimer` carries a generation from the context, and the `Timeout` transitions are guarded on it, with an `Ignore` as their `Else`.
+- **Moore timers.** A state's entry action arms its timer, and its exit action disarms it, so the timer is right however the state is left. `Stop` is one transition on `Running`: the exits of whatever is active disarm every timer and close the connection.
+- **Stale timeouts.** The actor's timers aren't stopped: a disarmed timer still goes off. Each `StartTimer` carries a generation from the context (`fsm.Generations`), and the `Timeout` transitions are guarded on it, with an `Ignore` as their `Else`. So a timer the machine has moved past is ignored, as is one that fired just as it was disarmed.
 - **Stale outcomes.** A dial that timed out and was retried can still succeed. The guard compares its attempt with the context's, and the `Else` closes the connection it made. Connections live in the runner, not the context, which stays plain data with a deep `Clone`.
-- **Cancelling work.** A dial or ping can outlive the state that asked for it. Leaving `Connecting` or `Pinging` emits `CancelDial` or `CancelPing`, and the runner cancels the context it gave that attempt, so a dialer that never answers leaves nothing behind. `Dialer.Dial` and `Conn.Ping` must return once their context is done, or `Close` can't finish.
+- **Cancelling work by scope.** A dial or ping can outlive the state that asked for it. The dial is scoped to `Connecting` and the ping to `Pinging`, so the actor cancels its context when the state is left, and a dialer that never answers leaves nothing behind. The machine emits no cancel effects. `Dialer.Dial` and `Conn.Ping` must return once their context is done, or `Close` can't finish.
+- **Cleanup after the work.** Leaving `Connected` closes the connection, but leaving it also leaves `Pinging`, whose cancelled ping may still be using the connection. So the runner closes it through `w.AfterScope(Pinging, ...)`, once the ping has returned, with no lock between them.
 - **Backoff and a choice.** The wait doubles from `BackoffBase` up to `BackoffCap`, and is computed by an action. `Retry` is a choice that gives up after `MaxAttempts`. Its guards run before the transition's actions, so they count the failure about to be recorded.
-- **The commit hook.** With a `Store`, the commit saves the status when it differs from the last one saved. If the `Store` fails, `Fire` returns `ErrCommit` and the move doesn't happen ("refuse the move"). The actor holds the events back, in `res.Unprocessed`, and offers them again after a wait through the `Clock`. Events that arrive meanwhile queue behind them and are fired in order, because the user's last request must be the machine's last event: a `Stop` fired ahead of a refused `Start` would be dropped, and the retried `Start` would leave the supervisor running.
+- **Two ways to save.** With a `Store`, the commit hook saves the status when it differs from the last one saved. When the `Store` fails, `Config.Saving` says what happens:
+  - `RefuseTheMove` (the default): the hook fails the commit, so `Fire` returns `ErrCommit` and the move doesn't happen. The actor (`fsmactor.Config.Retry`) holds the event, and every event that arrives behind it, and retries them in order after `CommitRetry`. Order matters because the user's last request must be the machine's last event: a `Stop` fired ahead of a refused `Start` would be dropped, and the retried `Start` would leave the supervisor running.
+  - `SaveLater`: the hook marks the status dirty and lets the move go ahead. After the event, `AfterEvent` arms a rewrite with `w.Later`, which runs on the actor's goroutine between events, so it never races the hook. If the `Store` is still down it arms itself again, waiting twice as long. A commit that saves in the meantime leaves it nothing to do. The supervisor keeps working, and what is saved can lag behind what is live.
 
 ## The machine
 
@@ -78,13 +84,16 @@ stateDiagram-v2
 ```go
 sup := connsup.New(&connsup.Config{Addr: "example.com:443", Dialer: dialer})
 go func() { _ = sup.Run(ctx) }()
-sup.Start()
+if err := sup.Start(); err != nil { // only after Close
+    return err
+}
 // ...
-sup.Stop()
+_ = sup.Stop()
 sup.Close()
 ```
 
 ## Tests
 
 - `machine_test.go` drives the machine alone, and compares the effects it returns as plain values. It also runs `fsmtest.AssertDeepClone` and `fsmtest.AssertExhaustive`.
-- `supervisor_test.go` runs scenarios against a fake clock, a dialer and connections whose results the test scripts through channels, and the actor reports each event it handled, so no test sleeps or depends on timing.
+- `supervisor_test.go` runs scenarios against a fake clock, a dialer and connections whose results the test scripts through channels, and the actor reports each event it handled, so no test sleeps or depends on timing. A disarmed timer still goes off, so the rig skips the stale `Timeout`s it ignores, and checks the armed timers in the context rather than on the clock.
+- `saver_test.go` runs the `SaveLater` rewrite and its backoff on the fake clock.
