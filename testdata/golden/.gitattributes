@@ -1,0 +1,3 @@
+# Written by go test -run TestGolden -update (introspect_test.go)
+*.mermaid linguist-generated=true
+*.txt linguist-generated=true

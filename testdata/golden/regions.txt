@@ -1,0 +1,13 @@
+Root (composite) initial P
+  P (parallel)
+    on leave -> Out
+    R1 (composite) initial x1
+      x1 (leaf)
+        on a -> y1
+      y1 (leaf)
+    R2 (composite) initial x2
+      x2 (leaf)
+        on a -> y2
+      y2 (leaf)
+  Out (leaf)
+    on back -> P

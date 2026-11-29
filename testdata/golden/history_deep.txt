@@ -1,0 +1,13 @@
+Root (composite) initial Running
+  Running (composite) initial Idle
+    on limit -> Held
+    on restart -> RH (reenter)
+    Busy (composite) initial Working
+      Working (leaf)
+        on refine -> Refining
+      Refining (leaf)
+    Idle (leaf)
+      on work -> Busy
+    RH (deep history)
+  Held (leaf)
+    on reset -> RH

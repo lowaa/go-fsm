@@ -1,0 +1,22 @@
+stateDiagram-v2
+    state Root {
+        [*] --> P
+        state P {
+            state R1 {
+                [*] --> x1
+                x1
+                y1
+            }
+            --
+            state R2 {
+                [*] --> x2
+                x2
+                y2
+            }
+        }
+        Out
+    }
+    x1 --> y1 : a
+    x2 --> y2 : a
+    P --> Out : leave
+    Out --> P : back
