@@ -260,7 +260,6 @@ func TestStaleTimeoutIsIgnored(t *testing.T) {
 	r := newRig(t, false)
 	r.start()
 	r.expect(KindStart)
-	oldConnect := r.clock.Last()
 	first := r.nextDial()
 
 	r.advance(connectT, KindTimeout)
@@ -269,7 +268,11 @@ func TestStaleTimeoutIsIgnored(t *testing.T) {
 	r.status(connectingAfter(1))
 	r.armed(TimerConnect)
 
-	oldConnect.Deliver()
+	// Attempt 1's timer, stopped, can't fire now; but one that went off just
+	// as it was stopped is already in the mailbox, as this one is.
+	var current int
+	r.inspect(func(c *Context) { current, _ = c.Timers.Gen(TimerConnect) })
+	r.post(Timeout{Timer: TimerConnect, Gen: current - 1})
 	r.expectIgnored(KindTimeout)
 	r.status(connectingAfter(1))
 	r.armed(TimerConnect)

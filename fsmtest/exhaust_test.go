@@ -239,3 +239,23 @@ func TestExhaustTellsConfigurationsApartByHistory(t *testing.T) {
 	}
 	assert.Equal(t, 3*4, away, "a, b and away are unhandled in each of four Away configurations")
 }
+
+// A Limit that cuts the exploration short says so, and AssertExhaustive
+// fails it unless the test allows it: a limit too low is no proof.
+func TestATruncatedExplorationSaysSo(t *testing.T) {
+	x := func(limit int) *Exploration[string, ev, *tctx, string] {
+		return &Exploration[string, ev, *tctx, string]{NewCtx: newCtx, Start: ev("start"), Events: abEvents, Limit: limit,
+			Allow: []func(Problem[string, ev]) bool{IsUnhandled[string, ev]}}
+	}
+	assert.True(t, Exhaust(chain(t), x(2)).Truncated)
+	assert.False(t, Exhaust(chain(t), x(3)).Truncated, "a limit the exploration ends at")
+	assert.False(t, Exhaust(chain(t), x(0)).Truncated)
+
+	f := &fakeTB{}
+	assert.False(t, AssertExhaustive(f, chain(t), x(2)))
+	assert.Equal(t, []string{"the exploration stopped at Limit 2 with configurations unexplored: raise Limit, or set AllowTruncated"}, f.errs)
+	allowed := x(2)
+	allowed.AllowTruncated = true
+	f = &fakeTB{}
+	assert.True(t, AssertExhaustive(f, chain(t), allowed), f.all())
+}

@@ -141,7 +141,7 @@ func (w *Work[S, E, C]) After(d time.Duration, ev E) *Pending {
 type Pending struct{ stop func() bool }
 
 // Stop prevents the timer's call, and reports whether it did. It is false
-// when the timer has fired or begun, or the actor has closed. An After's
+// when the call has reached the actor, or the actor has closed. An After's
 // event may then be in the mailbox already, which is why the machine still
 // guards against stale timeouts. Stop is safe from any goroutine, more than
 // once, and on a nil or zero Pending, which stops nothing.
@@ -172,45 +172,62 @@ func (w *Work[S, E, C]) Later(d time.Duration, fn func(ctx context.Context, v fs
 	})
 }
 
-// later calls f after d, as a tracked timer.
+// later calls f after d, as a tracked timer. A timer's key in timers is
+// what decides whether its call runs: whoever takes the key out first, the
+// call, a Stop or Close, wins. The clock is called outside w.mu, so a clock
+// may call f at once, or wait in Stop for an f that is running.
 func (w *Work[S, E, C]) later(d time.Duration, f func()) *Pending {
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	if w.closed {
+		w.mu.Unlock()
 		return &Pending{stop: func() bool { return false }}
 	}
 	w.lastKey++
 	key := w.lastKey
-	w.timers[key] = w.clock.AfterFunc(d, func() {
+	w.timers[key] = nil // reserved: the call may come before AfterFunc returns
+	w.mu.Unlock()
+
+	t := w.clock.AfterFunc(d, func() {
 		if !w.fire(key) {
 			return
 		}
 		defer w.exit()
 		f()
 	})
+
+	w.mu.Lock()
+	_, waiting := w.timers[key]
+	if waiting {
+		w.timers[key] = t
+	}
+	w.mu.Unlock()
+	if !waiting { // stopped or closed before it was registered
+		t.Stop()
+	}
 	return &Pending{stop: func() bool { return w.stopTimer(key) }}
 }
 
-// stopTimer stops the timer key, unless it has fired or Close has stopped
-// it: either took it out of timers first. A clock Stop that loses the race
-// with the call leaves it to fire, which runs it.
+// stopTimer prevents the call of timer key, unless the call or Close took
+// the key first.
 func (w *Work[S, E, C]) stopTimer(key uint64) bool {
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	t, ok := w.timers[key]
-	if !ok {
-		return false
-	}
 	delete(w.timers, key)
-	return t.Stop()
+	w.mu.Unlock()
+	if ok && t != nil { // nil: later will stop it once AfterFunc returns
+		t.Stop()
+	}
+	return ok
 }
 
-// fire counts a timer's call as running, unless Close came first. A Stop can
-// lose the race against the call, so stopping a timer alone doesn't mean its
-// call is over: Done waits for the calls that began.
+// fire takes the timer's key and counts its call as running, unless a Stop
+// or Close took the key first. Done waits for the calls that began.
 func (w *Work[S, E, C]) fire(key uint64) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if _, ok := w.timers[key]; !ok {
+		return false
+	}
 	delete(w.timers, key)
 	_, ok := w.enterLocked()
 	return ok
@@ -314,13 +331,16 @@ func (w *Work[S, E, C]) cancelExited(active func(S) bool) {
 // the actor's context, so the work ends if it honours it.
 func (w *Work[S, E, C]) close() {
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	w.closed = true
-	for key, t := range w.timers {
-		t.Stop()
-		delete(w.timers, key)
-	}
+	timers := w.timers
+	w.timers = map[uint64]Timer{}
 	w.endLocked()
+	w.mu.Unlock()
+	for _, t := range timers {
+		if t != nil { // nil: later will stop it once AfterFunc returns
+			t.Stop()
+		}
+	}
 }
 
 func (w *Work[S, E, C]) count() int {

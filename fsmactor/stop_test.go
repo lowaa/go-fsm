@@ -2,6 +2,7 @@ package fsmactor
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -32,16 +33,26 @@ func TestStopAfterTheTimerFired(t *testing.T) {
 	assert.False(t, p.Stop())
 }
 
-// A Stop that loses the race with the timer going off says so, and the
-// event still comes: the machine's guard against a stale timeout is what
-// makes that harmless.
-func TestStopLosesTheRace(t *testing.T) {
+// A Stop still wins when the clock has begun the call but the call hasn't
+// reached the actor yet: the call finds itself stopped, and posts nothing.
+func TestStopWinsWhileTheClockIsCalling(t *testing.T) {
 	r := newRig(t).run()
 	p := r.a.work.After(time.Second, tick("a"))
 	ft := r.clock.Last()
 	ft.Stop() // the clock has begun the call, so its own Stop fails
-	assert.False(t, p.Stop())
+	assert.True(t, p.Stop())
 	ft.Deliver()
+	r.sync()
+	none(t, r.published, "the stopped timer's event")
+}
+
+// Once the call has reached the actor, a Stop loses, says so, and the event
+// comes: the machine's guard against a stale timeout makes that harmless.
+func TestStopLosesTheRace(t *testing.T) {
+	r := newRig(t).run()
+	p := r.a.work.After(time.Second, tick("a"))
+	r.clock.Advance(time.Second)
+	assert.False(t, p.Stop())
 	assert.Equal(t, []string{"tick:a"}, r.next().log)
 }
 
@@ -169,4 +180,38 @@ func TestRetryWaitResetsWithinAHeldBatch(t *testing.T) {
 	r.clock.Advance(time.Second)
 	r.next()
 	r.committed("a", "b")
+}
+
+// eagerClock calls f before AfterFunc returns, and its timers' Stop waits
+// for a call that is running, as a fake clock may: the actor holds no lock
+// across either, so neither deadlocks it.
+type eagerClock struct{ mu sync.Mutex }
+
+type eagerTimer struct{ c *eagerClock }
+
+func (c *eagerClock) AfterFunc(_ time.Duration, f func()) Timer {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	f()
+	return eagerTimer{c}
+}
+
+func (t eagerTimer) Stop() bool {
+	t.c.mu.Lock() // waits for a running call
+	defer t.c.mu.Unlock()
+	return false
+}
+
+func TestAClockThatCallsAtOnce(t *testing.T) {
+	r := newRig(t).run()
+	r.a.work.clock = &eagerClock{}
+	done := make(chan *Pending, 1)
+	go func() { done <- r.a.work.After(0, tick("now")) }()
+	select {
+	case p := <-done:
+		assert.Equal(t, []string{"tick:now"}, r.next().log)
+		assert.False(t, p.Stop(), "it has been called")
+	case <-time.After(10 * time.Second):
+		t.Fatal("After deadlocked against a clock that calls at once")
+	}
 }

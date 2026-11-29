@@ -179,3 +179,22 @@ func TestTheObserverSeesCommittedMicrosteps(t *testing.T) {
 	assert.Equal(t, map[string]bool{"nobody": true, "drop": false}, obs.dropped)
 	assert.Equal(t, map[string][]string{"nobody": {"B"}, "drop": {"A"}}, obs.in, "each where it was dropped")
 }
+
+// The hook and the observer each get snapshots of their own, which they may
+// keep or change.
+func TestTheHookAndTheObserverDontShareSnapshots(t *testing.T) {
+	obs := &snapObserver{}
+	m := define(t, counter()).New(&tctx{}, &Options[string, ev]{Observer: obs})
+	m.OnCommit(func(_ context.Context, c *Commit[string, ev, *tctx]) error {
+		c.From.Leaves = append(c.From.Leaves[:0], "changed")
+		c.To.Leaves[0] = "changed"
+		return nil
+	})
+	_, err := m.Start(context.Background(), ev{kind: "start"})
+	require.NoError(t, err)
+	fire(t, m, "go")
+	require.Len(t, obs.to, 2)
+	assert.Equal(t, []string{"A"}, obs.from[1].Leaves)
+	assert.Equal(t, []string{"B"}, obs.to[1].Leaves)
+	assert.Equal(t, []string{"B"}, m.Configuration())
+}
