@@ -1,0 +1,8 @@
+Root (composite) initial A
+  A (composite) initial A1
+    A1 (leaf)
+      on go -> A2
+    A2 (leaf)
+      on back -> B
+  B (leaf)
+    on again -> A

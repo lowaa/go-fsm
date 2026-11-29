@@ -1,0 +1,174 @@
+package fsm
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+type recordingHook struct {
+	commits []*Commit[string, ev, *tctx]
+	fail    error
+}
+
+func (h *recordingHook) commit(_ context.Context, c *Commit[string, ev, *tctx]) error {
+	if h.fail != nil {
+		return h.fail
+	}
+	h.commits = append(h.commits, c)
+	return nil
+}
+
+// counter is Root{A, B}: A -go-> B counting, A -tick-> internal counting,
+// A -drop-> ignored.
+func counter() *tspec {
+	return &tspec{Root: "Root", States: []tstate{
+		comp("Root", "", "A"), leaf("A", "Root"), leaf("B", "Root"),
+	}, Transitions: []ttrans{
+		{From: "A", On: "go", To: "B", Do: []tact{incAct()}, Emit: []string{"went"}},
+		{From: "A", On: "tick", Type: Internal, Do: []tact{incAct()}},
+		{From: "A", On: "drop", Type: Ignore},
+		{From: "B", On: "back", To: "A"},
+	}}
+}
+
+func TestTheCommitSeesTheMoveAndTheContext(t *testing.T) {
+	m := start(t, counter())
+	h := &recordingHook{}
+	m.OnCommit(h.commit)
+	fire(t, m, "go")
+	require.Len(t, h.commits, 1)
+	c := h.commits[0]
+	assert.Equal(t, ev{kind: "go"}, c.Event)
+	assert.Equal(t, []string{"A"}, c.From.Leaves)
+	assert.Equal(t, []string{"B"}, c.To.Leaves)
+	assert.Equal(t, 0, c.Before.N)
+	assert.Equal(t, 1, c.After.N)
+	assert.Same(t, c.After, m.Context(), "After becomes the live context")
+}
+
+func TestAFailedCommitChangesNothing(t *testing.T) {
+	m := start(t, counter())
+	before := m.Context()
+	m.OnCommit((&recordingHook{fail: errors.New("disk full")}).commit)
+	res, err := m.Fire(context.Background(), ev{kind: "go"})
+	require.ErrorIs(t, err, ErrCommit)
+	assert.ErrorContains(t, err, "disk full")
+	assert.Equal(t, []string{"A"}, m.Configuration())
+	assert.Same(t, before, m.Context())
+	assert.Equal(t, 0, m.Context().N, "the actions ran on a copy, which was thrown away")
+	assert.Empty(t, res.Effects, "no effect of an aborted microstep is returned")
+	assert.Equal(t, []ev{{kind: "go"}}, res.Unprocessed)
+}
+
+func TestInternalTransitionsCommitAndIgnoresDont(t *testing.T) {
+	m := start(t, counter())
+	h := &recordingHook{}
+	m.OnCommit(h.commit)
+	fire(t, m, "tick")
+	require.Len(t, h.commits, 1, "the context may have changed")
+	assert.Equal(t, h.commits[0].From.Leaves, h.commits[0].To.Leaves)
+	fire(t, m, "drop")
+	assert.Len(t, h.commits, 1, "an ignore runs nothing")
+}
+
+func TestRaisedEventsRunToCompletion(t *testing.T) {
+	s := counter()
+	s.Transitions[0].Do = append(s.Transitions[0].Do, raiseAct("back"))
+	m := start(t, s)
+	res := fire(t, m, "go")
+	assert.Equal(t, []string{"A"}, m.Configuration(), "go, then the raised back, both in one Fire")
+	assert.Equal(t, []string{"went"}, res.Effects)
+}
+
+func TestAnErrorPartWayKeepsWhatCompleted(t *testing.T) {
+	s := counter()
+	s.Transitions[0].Do = append(s.Transitions[0].Do, raiseAct("nobody"), raiseAct("back"))
+	m := start(t, s)
+	res, err := m.Fire(context.Background(), ev{kind: "go"})
+	require.ErrorIs(t, err, ErrUnhandled)
+	assert.Equal(t, []string{"B"}, m.Configuration(), "go completed")
+	assert.Equal(t, []string{"went"}, res.Effects, "its effects come back")
+	assert.Equal(t, []ev{{kind: "nobody"}, {kind: "back"}}, res.Unprocessed)
+
+	res = fire(t, m, "back")
+	assert.Empty(t, res.Unprocessed, "the queue is empty after Fire")
+}
+
+func TestALivelockIsBounded(t *testing.T) {
+	s := &tspec{Root: "Root", States: []tstate{comp("Root", "", "A"), leaf("A", "Root")}, Transitions: []ttrans{
+		{From: "A", On: "loop", Type: Internal, Do: []tact{incAct(), raiseAct("loop")}},
+	}}
+	m := define(t, s).New(&tctx{}, &Options[string, ev]{MaxChain: 3})
+	_, err := m.Start(context.Background(), ev{kind: "start"})
+	require.NoError(t, err)
+	res, err := m.Fire(context.Background(), ev{kind: "loop"})
+	require.ErrorIs(t, err, ErrLivelock)
+	assert.Equal(t, []ev{{kind: "loop"}}, res.Unprocessed)
+	assert.Equal(t, 4, m.Context().N, "the fired event and 3 raised ones ran; the 4th raised one didn't")
+}
+
+func TestMisuseFromInsideTheMachine(t *testing.T) {
+	var m *tmach
+	var fireErr, startErr error
+	var ctxPanicked bool
+	s := counter()
+	s.Transitions[1].Do = []tact{{Name: "misuse", Fn: func(ctx context.Context, _ *tctx, _ ev, _ tout) {
+		_, fireErr = m.Fire(ctx, ev{kind: "go"})
+		_, startErr = m.Start(ctx, ev{kind: "start"})
+		func() {
+			defer func() { ctxPanicked = recover() != nil }()
+			_ = m.Context()
+		}()
+	}}}
+	m = start(t, s)
+	fire(t, m, "tick")
+	assert.ErrorIs(t, fireErr, ErrReentrant)
+	assert.ErrorIs(t, startErr, ErrReentrant)
+	assert.True(t, ctxPanicked, "Context panics during Fire")
+}
+
+func TestAMachineStaysUsableAfterARecoveredPanic(t *testing.T) {
+	s := counter()
+	s.Transitions[1].Do = []tact{incAct(), {Name: "boom", Fn: func(context.Context, *tctx, ev, tout) { panic("bug") }}}
+	m := start(t, s)
+	assert.Panics(t, func() { _, _ = m.Fire(context.Background(), ev{kind: "tick"}) })
+	assert.Equal(t, 0, m.Context().N, "the copy being worked on was dropped")
+	fire(t, m, "go")
+	assert.Equal(t, []string{"B"}, m.Configuration())
+}
+
+func TestCan(t *testing.T) {
+	m := start(t, counter())
+	assert.True(t, m.Can(ev{kind: "go"}))
+	assert.True(t, m.Can(ev{kind: "drop"}), "an ignore handles it")
+	assert.False(t, m.Can(ev{kind: "back"}))
+	assert.Equal(t, []string{"A"}, m.Configuration(), "Can changes nothing")
+	assert.Equal(t, 0, m.Context().N)
+}
+
+type recordingObserver struct {
+	steps   [][]string
+	dropped map[string]bool
+}
+
+func (o *recordingObserver) Microstep(_ ev, transitions []string, _, _ *Snapshot[string]) {
+	o.steps = append(o.steps, transitions)
+}
+func (o *recordingObserver) Dropped(e ev, unhandled bool) { o.dropped[e.kind] = unhandled }
+
+func TestTheObserverSeesCommittedMicrosteps(t *testing.T) {
+	obs := &recordingObserver{dropped: map[string]bool{}}
+	m := define(t, counter()).New(&tctx{}, &Options[string, ev]{Observer: obs})
+	_, err := m.Start(context.Background(), ev{kind: "start"})
+	require.NoError(t, err)
+	fire(t, m, "go")
+	_, _ = m.Fire(context.Background(), ev{kind: "nobody"})
+	fire(t, m, "back")
+	fire(t, m, "drop")
+	assert.Equal(t, [][]string{{}, {"A --go--> B"}, {"B --back--> A"}}, obs.steps)
+	assert.Equal(t, map[string]bool{"nobody": true, "drop": false}, obs.dropped)
+}

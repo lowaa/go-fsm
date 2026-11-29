@@ -1,0 +1,37 @@
+help
+lift
+dial 5551234
+answer
+dial 99
+hang
+lift
+dial 5550000
+hang
+lift
+dial 4441234
+hang
+lift
+dial 1234567
+hang
+lift
+wait
+hang
+lift
+dial 555
+wait
+hang
+ring alice
+ring bob
+hangup-remote
+ring carol
+lift
+hangup-remote
+hang
+lift
+dial 5551234
+hang
+dial 12
+dial x
+ring
+nonsense
+quit

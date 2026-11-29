@@ -1,0 +1,13 @@
+stateDiagram-v2
+    state Root {
+        [*] --> A
+        state A {
+            [*] --> A1
+            A1
+            A2
+        }
+        B
+    }
+    A1 --> A2 : go
+    A2 --> B : back
+    B --> A : again

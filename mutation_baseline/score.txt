@@ -1,0 +1,4 @@
+# Per-package mutation score (percent), ratcheted by `ratchet mutation`.
+# A score may rise; a fall of more than 2.0 points fails.
+
+. 81.0

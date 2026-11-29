@@ -1,0 +1,20 @@
+stateDiagram-v2
+    state Root {
+        [*] --> Running
+        state Running {
+            [*] --> Idle
+            state Busy {
+                [*] --> Working
+                Working
+                Refining
+            }
+            Idle
+            state "H*" as RH
+        }
+        Held
+    }
+    Idle --> Busy : work
+    Working --> Refining : refine
+    Running --> Held : limit
+    Held --> RH : reset
+    Running --> RH : restart (reenter)
