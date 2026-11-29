@@ -124,8 +124,10 @@ type tracer struct {
 	refuse bool
 	steps  int // microsteps the observer saw
 	saved  int // commits that succeeded
-	// from and to are the last commit's, which the observer must be given.
+	// from, to and start are the last commit's, which the observer must be
+	// given.
 	from, to *Snapshot[string]
+	start    bool
 	// live is the context the machine must hold: the first, then each
 	// successful commit's After.
 	live *gctx
@@ -146,13 +148,13 @@ func (r *tracer) commit(_ context.Context, c *Commit[string, ev, *gctx]) error {
 		return errors.New("refused")
 	}
 	r.saved++
-	r.from, r.to, r.live = c.From, c.To, c.After
-	fmt.Fprintf(r.sb, "  commit %s/%d %s -> %s %v N=%d->%d\n", c.Event.kind, c.Event.n, snapText(c.From), snapText(c.To), takenNames(c.Taken), c.Before.N, c.After.N)
+	r.from, r.to, r.live, r.start = c.From, c.To, c.After, c.Start
+	fmt.Fprintf(r.sb, "  commit %s/%d start=%v %s -> %s %v N=%d->%d\n", c.Event.kind, c.Event.n, c.Start, snapText(c.From), snapText(c.To), takenNames(c.Taken), c.Before.N, c.After.N)
 	for _, tk := range c.Taken {
 		fmt.Fprintf(r.sb, "    taken %q region=%q %q->%q branches=%q\n", tk.Name, tk.Region, tk.From, tk.To, tk.Branches)
 	}
 	for _, n := range c.Notes {
-		fmt.Fprintf(r.sb, "    note %q region=%q transition=%q\n", n.Text, n.Region, n.Transition)
+		fmt.Fprintf(r.sb, "    note %q region=%q transition=%q taken=%d\n", n.Text, n.Region, n.Transition, n.Taken)
 	}
 	return nil
 }
@@ -161,6 +163,7 @@ func (r *tracer) Microstep(m *Microstep[string, ev]) {
 	r.steps++
 	require.Equal(r.t, r.from, m.From, "the observer gets the commit's snapshot before")
 	require.Equal(r.t, r.to, m.To, "and after")
+	require.Equal(r.t, r.start, m.Start, "and whether it's Start's")
 	fmt.Fprintf(r.sb, "  observed %s/%d %q\n", m.Event.kind, m.Event.n, takenNames(m.Taken))
 }
 
