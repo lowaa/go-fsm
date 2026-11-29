@@ -432,6 +432,8 @@ These come from slop-bot's review of the API before its first version (2026-11-2
 - **`def.LeafIn(snap, region)`** returns the active leaf inside `region`, for a hook that persists one region. `ok` is false when there's none, or when there's more than one, because `region` contains parallel states.
 - **`fsmslog`** is an `Observer` that logs to a `*slog.Logger`, with the logger passed in. Each microstep that committed is a line, at info unless `WithLevel` says otherwise: its event kind, transitions, and the leaves before and after. An unhandled event is a line at warn, and an ignored one at debug. `WithAttrs` adds attributes to every line, such as an agent's id.
 
+- **`fsmactor`,** an optional package that runs a machine as an actor: the mailbox, `Post` and `Call` with replies, durable events, tracked and scoped effect work, `Close`, and an in-order retry after a refused commit. Its design is `docs/fsmactor.md`, under review; it isn't built yet.
+
 ## Recipes
 
 Patterns an owner needs, with no machinery of their own.
