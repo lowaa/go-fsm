@@ -77,6 +77,11 @@ func Durable() PostOption
 // rare queries (AfterEvent is for status). fn must not keep or change c.
 func (a *Actor[...]) Inspect(ctx context.Context, fn func(v fsm.View[State], c Ctx)) error
 
+// Stop begins shutting down, as Close does, and returns at once: the way to
+// shut down from inside, from the Runner, AfterEvent, a Later or tracked
+// work, where Close would wait for the goroutine it's called on.
+func (a *Actor[...]) Stop()
+
 // Close stops the actor: no more events, queued ones and open calls answered
 // ErrDropped, tracked work and timers cancelled. It waits for them until ctx
 // is done, then returns ErrCloseTimeout with how many are still running.
@@ -269,7 +274,7 @@ The design above was silent on these, or, in two places, couldn't be built as wr
 - **`Run` returns nil after `Close`, and `ctx.Err()` when its `ctx` is done.** Either way the actor is closed. A second `Run` returns an error, and a `Run` after `Close` returns nil at once.
 - **Close and the event in hand.** `Close` answers the queued events and the deferred calls at once. The event the actor is handling finishes, and its call gets its normal reply. A deferral it makes after `Close` is answered `ErrDropped` at once, as no reply can come.
 - **`ErrCloseTimeout` wraps the `ctx` error** too, and counts the loop among what's still running.
-- **`Close` from the actor's own goroutine** (a `Runner`, `AfterEvent`, a `Later`, the commit hook), or from work it tracks (`w.Go` and the rest), can't see that goroutine return, so it waits for all of its `ctx`, and returns `ErrCloseTimeout`. Give it a `ctx` that ends, or call it from elsewhere.
+- **`Close` from the actor's own goroutine** (a `Runner`, `AfterEvent`, a `Later`, the commit hook), or from work it tracks (`w.Go` and the rest), can't see that goroutine return, so it waits for all of its `ctx`, and returns `ErrCloseTimeout`. **`Stop`** is the way to shut down from there: it begins the shutdown `Close` does and returns at once, and `Done` says when it's over.
 - **`Done` is never closed before `Close` or the end of `Run`.** After a `Close` before `Run`, it's closed at once.
 
 **`AfterEvent`** runs after every event the machine handled, a failed one included. It doesn't run for a withdrawn event, an `Inspect`, a `Later`, or an `Abandoned` that posted nothing.
@@ -296,5 +301,7 @@ The review also added these, all now in the design:
 
 From the independent review of fsmactor, 2026-11-29:
 - **`Post`'s ctx bounds only the queuing.** Once `Post` returns nil, its event is never withdrawn; a `ctx` already done makes `Post` return its error and queue nothing. Withdrawal is for `Call`, whose caller is waiting. Otherwise an HTTP handler passing its request's `ctx` to `Post` would have its event silently dropped once the handler returned. `Durable` matters only for `Call` now.
+
+- **`Stop()`, a shutdown that doesn't wait.** It begins the shutdown, as `Close` does, and returns at once; `Close(ctx)` is `Stop` and then the wait. It is safe from the `Runner`, `AfterEvent`, a `Later` and tracked work, where `Close` would wait for its own goroutine, so it is the way to shut down from inside: on a fatal error, say.
 
 From slop-bot's adoption draft, 2026-11-29: after an event, the owner had nowhere to schedule its own work. Publish got no `Work`, the commit hook can't emit, and `w.After` posts to the machine, so a "carry on, save later" rewrite after a backoff would have had to be modelled in the definition. So `Config.Publish` became `Config.AfterEvent`, which also gets the `Work`, and `w.Later` was added: an owner-side timer whose function runs on the actor's goroutine between events, and posts nothing to the machine.

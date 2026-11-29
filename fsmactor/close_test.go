@@ -2,7 +2,9 @@ package fsmactor
 
 import (
 	"context"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -178,4 +180,69 @@ func TestRunWithARestoredMachine(t *testing.T) {
 
 func TestNewWithoutAMachinePanics(t *testing.T) {
 	assert.Panics(t, func() { New(&config{}) })
+}
+
+// Call, Close and Stop from inside: from AfterEvent, a Later and tracked
+// work. Nothing hangs. A Call there is bounded by its ctx (from the actor's
+// goroutine it can only be withdrawn); Close waits out its ctx, as it can't
+// see its own goroutine return; Stop shuts down, and Done follows.
+func TestReentrantCallsFromInside(t *testing.T) {
+	type site struct {
+		name string
+		arm  func(r *rig, f func())
+	}
+	sites := []site{
+		{"AfterEvent", func(r *rig, f func()) {
+			var once sync.Once
+			r.after = func(context.Context, fsm.View[st], *tctx, *workT) { once.Do(f) }
+			r.run()
+		}},
+		{"Later", func(r *rig, f func()) {
+			r.run()
+			r.a.work.Later(0, func(context.Context, fsm.View[st], *tctx, *workT) { f() })
+			r.clock.Advance(0)
+		}},
+		{"Go", func(r *rig, f func()) {
+			r.run()
+			r.a.work.Go(func(context.Context) (event, bool) { f(); return event{}, false })
+		}},
+	}
+	short := func() (context.Context, context.CancelFunc) {
+		return context.WithTimeout(context.Background(), 20*time.Millisecond)
+	}
+	for _, s := range sites {
+		t.Run(s.name+"/Call", func(t *testing.T) {
+			r := newRig(t)
+			got := make(chan error, 1)
+			s.arm(r, func() {
+				ctx, cancel := short()
+				defer cancel()
+				_, err := r.a.Call(ctx, callOf(kNote, "x"))
+				got <- err
+			})
+			if err := recv(t, got, "Call's return"); s.name == "Go" {
+				assert.NoError(t, err)
+			} else {
+				assert.ErrorIs(t, err, ErrWithdrawn)
+			}
+			r.sync()
+		})
+		t.Run(s.name+"/Close", func(t *testing.T) {
+			r := newRig(t)
+			got := make(chan error, 1)
+			s.arm(r, func() {
+				ctx, cancel := short()
+				defer cancel()
+				got <- r.a.Close(ctx)
+			})
+			assert.ErrorIs(t, recv(t, got, "Close's return"), ErrCloseTimeout)
+			recv(t, r.a.Done(), "Done")
+		})
+		t.Run(s.name+"/Stop", func(t *testing.T) {
+			r := newRig(t)
+			s.arm(r, r.a.Stop)
+			recv(t, r.a.Done(), "Done")
+			r.afterClose()
+		})
+	}
 }

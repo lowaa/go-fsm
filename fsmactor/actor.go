@@ -283,16 +283,24 @@ func (a *Actor[S, K, E, C, F]) afterEvent(ctx context.Context) {
 	}
 }
 
-// Close stops the actor: no more events, queued ones and open calls
+// Stop begins shutting the actor down, as Close does, and returns at once,
+// without waiting for anything. It is the way to shut down from inside: from
+// the Runner, AfterEvent, a Later, the commit hook or tracked work, where
+// Close would wait for the goroutine it is called on. Done says when it's
+// over. It is safe to call more than once, from any goroutine, and before
+// Run.
+func (a *Actor[S, K, E, C, F]) Stop() { a.shutdown() }
+
+// Close is Stop, then a wait: no more events, queued ones and open calls
 // answered ErrDropped, tracked work and timers cancelled. The event being
 // handled, if any, finishes, and its call gets its reply. Close waits for
 // every goroutine the actor started until ctx is done, then returns
 // ErrCloseTimeout with how many are still running. It is safe to call more
 // than once, from any goroutine, and before Run. Called from the actor's own
-// goroutine (a Runner, AfterEvent, a Later), or from work it tracks (w.Go),
-// it can't see that goroutine return, so it waits for all of ctx.
+// goroutine, or from work it tracks, it can't see that goroutine return, so
+// it waits for all of ctx: use Stop there.
 func (a *Actor[S, K, E, C, F]) Close(ctx context.Context) error {
-	a.shutdown()
+	a.Stop()
 	// Cleanup still owed runs on within ctx's bound, and no longer.
 	stop := a.work.boundCleanup(ctx)
 	defer stop()
