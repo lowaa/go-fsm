@@ -8,8 +8,9 @@ import (
 // Complete fills in a partial snapshot: every composite, and every region of
 // a parallel state, that has no active leaf gets its default entry, worked
 // out as Start would but with no action run. History records are kept as
-// given, once checked as Restore checks them. It errors, wrapping ErrInvalidSnapshot, on leaves it can't complete:
-// an unknown state, a state that isn't a leaf, or two leaves in one composite.
+// given, once checked as Restore checks them. It errors, wrapping
+// ErrInvalidSnapshot, on leaves it can't complete: an unknown state, a state
+// that isn't a leaf, or two leaves in one composite.
 // The result is for Restore, which stays strict.
 func (d *Definition[S, K, E, C, F]) Complete(snap *Snapshot[S]) (*Snapshot[S], error) {
 	if snap == nil {

@@ -215,3 +215,41 @@ func TestAClockThatCallsAtOnce(t *testing.T) {
 		t.Fatal("After deadlocked against a clock that calls at once")
 	}
 }
+
+// blockingClock holds AfterFunc until released, and records its timers'
+// Stops.
+type blockingClock struct {
+	entered, release chan struct{}
+	stopped          chan struct{}
+}
+
+type blockingTimer struct{ c *blockingClock }
+
+func (c *blockingClock) AfterFunc(time.Duration, func()) Timer {
+	close(c.entered)
+	<-c.release
+	return blockingTimer{c}
+}
+
+func (t blockingTimer) Stop() bool { close(t.c.stopped); return true }
+
+// A Close while a timer is being armed stops it once the clock returns, and
+// Done waits for that: the actor is done with the clock when Done closes.
+func TestCloseWhileArming(t *testing.T) {
+	c := &blockingClock{entered: make(chan struct{}), release: make(chan struct{}), stopped: make(chan struct{})}
+	w := newWork[st, event, *tctx](c, func(event) {}, nil)
+	armed := make(chan *Pending)
+	go func() { armed <- w.After(time.Second, tick("a")) }()
+	<-c.entered
+	w.close()
+	select {
+	case <-w.done:
+		t.Fatal("Done closed while the clock was still arming")
+	default:
+	}
+	close(c.release)
+	p := <-armed
+	recv(t, c.stopped, "the timer, stopped once armed")
+	recv(t, w.done, "Done, once the clock is done with")
+	assert.False(t, p.Stop(), "Close took it")
+}

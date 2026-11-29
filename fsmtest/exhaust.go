@@ -214,11 +214,13 @@ func Exhaust[State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.Cloner[Ctx
 		if x.Limit > 0 {
 			level = level[:min(len(level), x.Limit-n)]
 		}
+		// The rest of a level cut short is dropped, unexplored.
+		ex.report.Truncated = len(level) < len(ex.queue)
 		ex.queue = nil
 		ex.level(level)
 		n += len(level)
 	}
-	ex.report.Truncated = len(ex.queue) > 0
+	ex.report.Truncated = ex.report.Truncated || len(ex.queue) > 0
 	return ex.report
 }
 

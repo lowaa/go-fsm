@@ -63,7 +63,9 @@ type transition[State, Kind comparable, Event HasKind[Kind], Ctx, Effect any] st
 
 // Define validates spec and compiles it. Every problem found is reported, in
 // one error wrapping ErrInvalidSpec. The definition keeps a copy of spec, so
-// changing spec afterwards doesn't change it.
+// changing spec afterwards doesn't change it. The copy is of the spec's
+// slices: effects that are pointers or maps still point at what the
+// caller's do.
 func Define[State, Kind comparable, Event HasKind[Kind], Ctx Cloner[Ctx], Effect any](spec *Spec[State, Kind, Event, Ctx, Effect]) (*Definition[State, Kind, Event, Ctx, Effect], error) {
 	b := &builder[State, Kind, Event, Ctx, Effect]{
 		spec: spec.clone(),

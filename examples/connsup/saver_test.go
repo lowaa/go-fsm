@@ -2,6 +2,7 @@ package connsup
 
 import (
 	"context"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -94,6 +95,9 @@ func TestSaveLaterSupersededRewriteIsStale(t *testing.T) {
 
 	// Hold the actor, so the Start and then the rewrite's call queue behind.
 	held, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	letGo := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(letGo) // a failed check mustn't leave the actor held, or Close hangs
 	go func() {
 		_ = r.sup.actor.Inspect(context.Background(), func(fsm.View[State], *Context) {
 			close(held)
@@ -104,7 +108,7 @@ func TestSaveLaterSupersededRewriteIsStale(t *testing.T) {
 	r.store.failWith(nil)
 	r.start()
 	r.clock.Advance(testRetry) // the rewrite's call is queued, behind the Start
-	close(release)
+	letGo()
 	r.expect(KindStart)
 	r.tried(connectingAfter(0)) // saved: its Stop of the queued rewrite comes too late
 	r.inspect(func(*Context) {})

@@ -185,7 +185,9 @@ func (w *Work[S, E, C]) later(d time.Duration, f func()) *Pending {
 	w.lastKey++
 	key := w.lastKey
 	w.timers[key] = nil // reserved: the call may come before AfterFunc returns
+	w.running++         // so Done waits until the clock is done with
 	w.mu.Unlock()
+	defer w.exit()
 
 	t := w.clock.AfterFunc(d, func() {
 		if !w.fire(key) {
@@ -201,20 +203,21 @@ func (w *Work[S, E, C]) later(d time.Duration, f func()) *Pending {
 		w.timers[key] = t
 	}
 	w.mu.Unlock()
-	if !waiting { // stopped or closed before it was registered
+	if !waiting { // closed before it was registered, or already called
 		t.Stop()
 	}
 	return &Pending{stop: func() bool { return w.stopTimer(key) }}
 }
 
 // stopTimer prevents the call of timer key, unless the call or Close took
-// the key first.
+// the key first. The key is registered by then, as later returns the
+// Pending only after.
 func (w *Work[S, E, C]) stopTimer(key uint64) bool {
 	w.mu.Lock()
 	t, ok := w.timers[key]
 	delete(w.timers, key)
 	w.mu.Unlock()
-	if ok && t != nil { // nil: later will stop it once AfterFunc returns
+	if ok {
 		t.Stop()
 	}
 	return ok

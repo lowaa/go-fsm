@@ -254,12 +254,15 @@ func TestStopWhenStoppedIsIgnored(t *testing.T) {
 	r.status(Status{Phase: PhaseStopped})
 }
 
-// A Timeout whose Gen is out of date, as a timer whose Stop lost the race
-// delivers, is ignored. Delivering the first connect timer again makes one.
+// A Timeout whose Gen is out of date, as a timer that went off just as it
+// was stopped delivers, is ignored. Attempt 1's connect timeout, posted
+// again, makes one.
 func TestStaleTimeoutIsIgnored(t *testing.T) {
 	r := newRig(t, false)
 	r.start()
 	r.expect(KindStart)
+	var attempt1 int
+	r.inspect(func(c *Context) { attempt1, _ = c.Timers.Gen(TimerConnect) })
 	first := r.nextDial()
 
 	r.advance(connectT, KindTimeout)
@@ -270,9 +273,7 @@ func TestStaleTimeoutIsIgnored(t *testing.T) {
 
 	// Attempt 1's timer, stopped, can't fire now; but one that went off just
 	// as it was stopped is already in the mailbox, as this one is.
-	var current int
-	r.inspect(func(c *Context) { current, _ = c.Timers.Gen(TimerConnect) })
-	r.post(Timeout{Timer: TimerConnect, Gen: current - 1})
+	r.post(Timeout{Timer: TimerConnect, Gen: attempt1})
 	r.expectIgnored(KindTimeout)
 	r.status(connectingAfter(1))
 	r.armed(TimerConnect)
