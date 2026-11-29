@@ -26,6 +26,12 @@ res, err = m.Fire(ctx, ev)
 for _, f := range res.Effects { run(f) }
 ```
 
+**Performance.** On a machine with two parallel regions, deep history, a choice and raised events, a `Fire` takes a few microseconds. With a commit hook, it takes a few tens of microseconds, as the hook is given before and after snapshots. Run `go test -bench . -benchmem` for numbers on yours.
+
+**Status: 0.x.** The API may still change before 1.0, and its first real user is being written now.
+
+The runnable `Example` in `example_test.go` is a complete small machine, and it shows on pkg.go.dev.
+
 - `docs/design.md`: the design, with its semantics and the decisions behind it.
 - `examples/telephone`: a classic telephone line, with an interactive CLI.
 - `examples/connsup`: a connection supervisor, with external timers, retries with backoff, and dials and pings that can fail.
