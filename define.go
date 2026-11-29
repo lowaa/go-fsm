@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
-	"sort"
 )
 
 // Definition is a validated, compiled Spec. It is immutable and safe to share
@@ -127,6 +126,7 @@ func (b *builder[S, K, E, C, F]) build() {
 	if len(b.errs) > 0 {
 		return // a cycle of parents: walking up the tree wouldn't end
 	}
+	b.renumber()
 	b.compileStates()
 	b.compileTransitions()
 	if len(b.errs) > 0 {
@@ -219,6 +219,32 @@ func (b *builder[S, K, E, C, F]) orderStates() {
 	}
 }
 
+// renumber makes each state's index its document order, so a list of
+// states built by scanning a []bool is already in document order, and one
+// built otherwise sorts as ints. Only the tree is linked so far: parents,
+// children, the root and the ID index.
+func (b *builder[S, K, E, C, F]) renumber() {
+	d := b.def
+	states := make([]*node[S, E, C, F], len(d.states))
+	for _, n := range d.states {
+		states[n.order] = n
+	}
+	at := func(old int) int { return d.states[old].order }
+	for _, n := range d.states {
+		if n.parent >= 0 {
+			n.parent = at(n.parent)
+		}
+		for j, c := range n.children {
+			n.children[j] = at(c)
+		}
+	}
+	d.root = at(d.root)
+	for id, old := range d.index {
+		d.index[id] = at(old)
+	}
+	d.states = states
+}
+
 // regionOf is the innermost region holding s, s included: a child of a
 // parallel state. It is -1 when s isn't inside a parallel state.
 func (d *Definition[S, K, E, C, F]) regionOf(s int) int {
@@ -230,10 +256,10 @@ func (d *Definition[S, K, E, C, F]) regionOf(s int) int {
 	return -1
 }
 
-// byOrder returns the states in document order.
+// byOrder returns the states in document order, which is index order.
 func (d *Definition[S, K, E, C, F]) byOrder(states []int) []int {
-	out := append([]int(nil), states...)
-	sort.Slice(out, func(i, j int) bool { return d.states[out[i]].order < d.states[out[j]].order })
+	out := slices.Clone(states)
+	slices.Sort(out)
 	return out
 }
 

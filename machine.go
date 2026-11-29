@@ -150,7 +150,7 @@ func (m *Machine[S, K, E, C, F]) snapshot(active []bool, records map[int][]int) 
 	s := &Snapshot[S]{Leaves: m.view(active).Configuration(), History: map[S][]S{}}
 	for p, rec := range records {
 		ids := make([]S, len(rec))
-		for i, r := range m.def.byOrder(rec) {
+		for i, r := range rec { // kept in document order
 			ids[i] = m.def.states[r].id
 		}
 		s.History[m.def.states[p].id] = ids
@@ -181,7 +181,7 @@ func (c *config[S, K, E, C, F]) Configuration() []S {
 		}
 	}
 	out := make([]S, 0, len(leaves))
-	for _, i := range c.def.byOrder(leaves) {
+	for _, i := range leaves { // index order is document order
 		out = append(out, c.def.states[i].id)
 	}
 	return out

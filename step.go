@@ -65,8 +65,9 @@ func (m *Machine[S, K, E, C, F]) selectTransitions(ev E) ([]int, error) {
 		}
 	}
 	// In leaf order, as SCXML orders by atomic state: a transition reached
-	// from several leaves takes the place of the first.
-	for _, i := range m.def.byOrder(leaves) {
+	// from several leaves takes the place of the first. Index order is
+	// document order.
+	for _, i := range leaves {
 		ti, err := m.candidate(i, ev, view)
 		if err != nil {
 			return nil, err
@@ -294,7 +295,7 @@ func (m *Machine[S, K, E, C, F]) record(exits []int) map[int][]int {
 				rec = append(rec, i)
 			}
 		}
-		records[c] = m.def.byOrder(rec)
+		records[c] = rec // in document order, as the scan is
 	}
 	return records
 }

@@ -226,7 +226,7 @@ func (r *mermaidWriter[S, K, E, C, F]) edges() {
 		p := r.d.parts(t)
 		r.line(1, "%s --> %s : %s%s", r.mid(t.from), r.mid(t.target()), p.head(), p.body("/"))
 	}
-	for _, i := range r.d.byOrder(r.d.allStates()) {
+	for i := range r.d.states { // index order is document order
 		n := r.d.states[i]
 		for j := range n.branches {
 			b := &n.branches[j]
@@ -238,7 +238,7 @@ func (r *mermaidWriter[S, K, E, C, F]) edges() {
 
 func (r *mermaidWriter[S, K, E, C, F]) unused() {
 	first := true
-	for _, i := range r.d.byOrder(r.d.allStates()) {
+	for i := range r.d.states { // index order is document order
 		n := r.d.states[i]
 		if !n.unused {
 			continue
@@ -256,18 +256,10 @@ func (r *mermaidWriter[S, K, E, C, F]) unused() {
 // included.
 func (d *Definition[S, K, E, C, F]) States() []S {
 	out := make([]S, 0, len(d.states))
-	for _, i := range d.byOrder(d.allStates()) {
+	for i := range d.states { // index order is document order
 		out = append(out, d.states[i].id)
 	}
 	return out
-}
-
-func (d *Definition[S, K, E, C, F]) allStates() []int {
-	all := make([]int, len(d.states))
-	for i := range all {
-		all[i] = i
-	}
-	return all
 }
 
 // Describe lists the definition as text: the state tree, two spaces per
