@@ -2,7 +2,7 @@
 
 What each release changed. A **breaking** change says how to move to it. Before 1.0, a minor release may break the API. The design behind each change is in `docs/design.md` (its Decisions) and `docs/fsmactor.md`.
 
-## Unreleased
+## v0.6.1
 
 ### Changed
 - **Errors say more.**
