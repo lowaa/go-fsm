@@ -1,6 +1,9 @@
 package fsm
 
 import (
+	"context"
+	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -95,22 +98,97 @@ func TestDeepHistoryThroughAParallelState(t *testing.T) {
 		{From: "C", On: "away", To: "Away"},
 		{From: "Away", On: "back", To: "CH"},
 	}}
-	m := start(t, s)
-	fire(t, m, "b")
-	fire(t, m, "away")
-	fire(t, m, "back")
-	assert.Equal(t, []string{"x1", "y2"}, m.Configuration())
+	for i := range s.States { // whatever is declared first
+		m := start(t, rotated(s, i))
+		fire(t, m, "b")
+		fire(t, m, "away")
+		fire(t, m, "back")
+		// Sibling order is declaration order, so only the set is fixed.
+		assert.ElementsMatch(t, []string{"x1", "y2"}, m.Configuration(), "%s first", s.States[i].ID)
+	}
 }
 
 func TestAShallowHistoryOverADeepRecord(t *testing.T) {
 	s := held(DeepHistory, "")
 	s.States = append(s.States, tstate{ID: "RS", Parent: "Running", Type: ShallowHistory})
 	s.Transitions = append(s.Transitions, ttrans{From: "Held", On: "shallow", To: "RS"})
-	m := start(t, s)
-	fire(t, m, "work")
-	fire(t, m, "refine")
-	fire(t, m, "limit")
-	assert.Equal(t, map[string][]string{"Running": {"Refining"}}, m.Snapshot().History, "the deep form is kept")
-	fire(t, m, "shallow")
-	assert.Equal(t, []string{"Working"}, m.Configuration(), "the shallow one takes the child holding it, Busy, by default")
+	for i := range s.States { // whatever is declared first
+		m := start(t, rotated(s, i))
+		fire(t, m, "work")
+		fire(t, m, "refine")
+		fire(t, m, "limit")
+		assert.Equal(t, map[string][]string{"Running": {"Refining"}}, m.Snapshot().History, "the deep form is kept")
+		fire(t, m, "shallow")
+		assert.Equal(t, []string{"Working"}, m.Configuration(), "%s first: the shallow one takes the child holding it, Busy, by default", s.States[i].ID)
+	}
 }
+
+// rotated declares spec's states starting at the i'th, so each state in turn
+// is at index 0: the engine must never treat a state's index as special.
+func rotated(spec *tspec, i int) *tspec {
+	s := *spec
+	s.States = append(slices.Clone(spec.States[i:]), spec.States[:i]...)
+	return &s
+}
+
+// History doesn't depend on the order states are declared in, the history
+// state or its default declared first included.
+func TestHistoryWhateverTheDeclarationOrder(t *testing.T) {
+	scenarios := []struct {
+		name   string
+		spec   func() *tspec
+		from   *Snapshot[string]
+		events []string
+		want   []string
+		record map[string][]string
+	}{
+		{"deep", func() *tspec { return held(DeepHistory, "") }, nil,
+			[]string{"work", "refine", "limit", "reset"}, []string{"Refining"}, map[string][]string{"Running": {"Refining"}}},
+		{"shallow", func() *tspec { return held(ShallowHistory, "") }, nil,
+			[]string{"work", "refine", "limit", "reset"}, []string{"Working"}, map[string][]string{"Running": {"Busy"}}},
+		{"deep default", func() *tspec { return held(DeepHistory, "Refining") }, &Snapshot[string]{Leaves: []string{"Held"}},
+			[]string{"reset"}, []string{"Refining"}, map[string][]string{}},
+		{"shallow default", func() *tspec { return held(ShallowHistory, "Busy") }, &Snapshot[string]{Leaves: []string{"Held"}},
+			[]string{"reset"}, []string{"Working"}, map[string][]string{}},
+	}
+	for _, sc := range scenarios {
+		for i := range sc.spec().States {
+			spec := rotated(sc.spec(), i)
+			t.Run(fmt.Sprintf("%s/%s first", sc.name, spec.States[0].ID), func(t *testing.T) {
+				var m *tmach
+				if sc.from == nil {
+					m = start(t, spec)
+				} else {
+					var err error
+					m, err = define(t, spec).Restore(&tctx{}, sc.from, nil)
+					require.NoError(t, err)
+				}
+				for _, k := range sc.events {
+					fire(t, m, k)
+				}
+				assert.Equal(t, sc.want, m.Configuration())
+				assert.Equal(t, sc.record, m.Snapshot().History)
+			})
+		}
+	}
+}
+
+// An observer with no commit hook still gets the snapshots before and after.
+func TestObserverWithoutACommitHookSeesSnapshots(t *testing.T) {
+	obs := &snapObserver{}
+	m := define(t, counter()).New(&tctx{}, &Options[string, ev]{Observer: obs})
+	_, err := m.Start(context.Background(), ev{kind: "start"})
+	require.NoError(t, err)
+	fire(t, m, "go")
+	require.Len(t, obs.to, 2)
+	assert.Equal(t, []string{"A"}, obs.to[0].Leaves)
+	assert.Equal(t, []string{"A"}, obs.from[1].Leaves)
+	assert.Equal(t, []string{"B"}, obs.to[1].Leaves)
+}
+
+type snapObserver struct{ from, to []*Snapshot[string] }
+
+func (o *snapObserver) Microstep(_ ev, _ []string, from, to *Snapshot[string]) {
+	o.from, o.to = append(o.from, from), append(o.to, to)
+}
+func (o *snapObserver) Dropped(ev, bool) {}
