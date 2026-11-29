@@ -1,6 +1,6 @@
 # fsmactor design
 
-**Status:** draft, revised after slop-bot's review (2026-11-29). No code yet.
+**Status:** agreed, 2026-11-29: revised after slop-bot's review, then approved by the user. Being built.
 
 `fsmactor` is an optional package that runs a `fsm.Machine` as an actor. The machine stays pure: it decides and returns effects. The actor owns everything around it:
 - the goroutine and the mailbox
