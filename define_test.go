@@ -1,6 +1,7 @@
 package fsm
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -301,4 +302,22 @@ func TestDefineHistoryRules(t *testing.T) {
 		_, err := Define(s)
 		require.NoError(t, err)
 	})
+}
+
+func TestDefineReportsProblemsInDeclarationOrder(t *testing.T) {
+	s := base()
+	s.Transitions = append(s.Transitions,
+		ttrans{From: "A1", On: "go", To: "B"},    // two unguarded on A1, go
+		ttrans{From: "B", On: "again", To: "A2"}, // two unguarded on B, again
+		ttrans{From: "A2", On: "back", To: "A"},  // two unguarded on A2, back
+	)
+	_, first := Define(s)
+	require.Error(t, first)
+	for range 20 {
+		_, err := Define(s)
+		require.Equal(t, first.Error(), err.Error())
+	}
+	msg := first.Error()
+	assert.Less(t, strings.Index(msg, "A1 has"), strings.Index(msg, "A2 has"))
+	assert.Less(t, strings.Index(msg, "A2 has"), strings.Index(msg, "B has"))
 }

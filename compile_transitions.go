@@ -3,6 +3,9 @@ package fsm
 import "fmt"
 
 func (b *builder[S, K, E, C, F]) compileTransitions() {
+	// Groups are checked in the order they first appear, not map order, so
+	// Define's error reads the same on every run.
+	var order []stateKind[K]
 	for i := range b.spec.Transitions {
 		t := &b.spec.Transitions[i]
 		tr := b.compileTransition(i, t)
@@ -10,11 +13,14 @@ func (b *builder[S, K, E, C, F]) compileTransitions() {
 			continue
 		}
 		key := stateKind[K]{state: tr.from, kind: t.On}
+		if _, seen := b.def.byKey[key]; !seen {
+			order = append(order, key)
+		}
 		b.def.byKey[key] = append(b.def.byKey[key], len(b.def.trans))
 		b.def.trans = append(b.def.trans, tr)
 	}
-	for key, idx := range b.def.byKey {
-		b.checkGroup(key, idx)
+	for _, key := range order {
+		b.checkGroup(key, b.def.byKey[key])
 	}
 }
 
