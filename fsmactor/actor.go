@@ -48,7 +48,8 @@ type Config[State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.Cloner[Ctx]
 	// others read without queuing, and to schedule its own work through w,
 	// such as a Later. It must not keep v, or keep or change c. It may Post
 	// to the actor, but must not Call or Inspect it, which would wait for
-	// its own goroutine.
+	// its own goroutine. It doesn't run after a Later, which isn't an event:
+	// a Later that changes what AfterEvent publishes publishes it itself.
 	AfterEvent func(ctx context.Context, v fsm.View[State], c Ctx, w *Work[State, Event, Ctx])
 }
 

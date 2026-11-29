@@ -140,7 +140,9 @@ func (w *Work[S, E, C]) After(d time.Duration, ev E) {
 // rewriting a record a commit hook couldn't save, after a backoff. fn runs on
 // the actor's goroutine, between events, so it is ordered with the commit
 // hook's writes and needs no lock. Nothing is posted to the machine: it isn't
-// an event, so there is no Fire, no reply and no AfterEvent. It gets the
+// an event, so there is no Fire, no reply and no AfterEvent; a Later that
+// changes what AfterEvent publishes, such as a saved-or-dirty flag, publishes
+// it itself. It gets the
 // current view and context, which it must not keep or change, and w, to
 // schedule more, such as a longer backoff. The timer is tracked and stopped at
 // Close, and fn never begins once the loop has seen Close cancel the

@@ -118,7 +118,9 @@ func (q *queuedCall[E]) wait(ctx context.Context) (any, error) {
 // Inspect runs fn on the actor's goroutine, between events: for tests and
 // rare queries, as AfterEvent is for status. It queues like an event, so it
 // waits behind events held for a retry. fn must not keep or change c. ctx
-// withdraws it as it does a Call.
+// withdraws it as it does a Call. Given up after the actor began it, Inspect
+// returns ErrAbandoned while fn may still be running, so fn must not write
+// to the caller's variables unless the caller waits for it some other way.
 func (a *Actor[S, K, E, C, F]) Inspect(ctx context.Context, fn func(v fsm.View[S], c C)) error {
 	env, err := a.sendInspect(ctx, fn)
 	if err != nil {

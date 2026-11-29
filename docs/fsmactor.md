@@ -243,6 +243,7 @@ The design above was silent on these, or, in two places, couldn't be built as wr
 **`Later`**
 - **It queues like an event,** at the back of the mailbox when it falls due, so it runs after the event in hand and before events posted after it fell due. It waits behind events held for a retry, as `Inspect` does. It isn't refused for room in a bounded mailbox, being the actor's own.
 - **`fn`'s `ctx` is the actor's.** It is cancelled at `Close`.
+- **`AfterEvent` doesn't run after it,** as it isn't an event. A `Later` that changes what `AfterEvent` publishes, such as whether a record is saved, publishes it itself.
 - **It never begins once the loop has seen `Close` cancel the actor's context.** `Close` stops its timer. A call that lost the race to `Stop` posts nothing. One already queued is dropped with the mailbox, and one the loop takes as `Close` cancels the actor's context is dropped instead of run. One the loop has begun before that finishes, as the event in hand does.
 
 **Calls and replies**
@@ -251,7 +252,7 @@ The design above was silent on these, or, in two places, couldn't be built as wr
 - **A durable call whose caller gives up while it's still queued** gets `ErrAbandoned`, not `ErrWithdrawn`: it will run. If it later defers, the actor posts its `Abandoned` event then.
 - **`ErrWithdrawn` and `ErrAbandoned` wrap `ctx.Err()`,** so `errors.Is(err, context.DeadlineExceeded)` works too.
 - **`Config.Abandoned` runs on the actor's goroutine.** The caller giving up queues a note, and the actor makes the event when it takes the note. So no owner code runs on a caller's goroutine.
-- **`Inspect` is withdrawn and abandoned as a `Call` is,** and `Close` answers a queued one `ErrDropped`.
+- **`Inspect` is withdrawn and abandoned as a `Call` is,** and `Close` answers a queued one `ErrDropped`. Given up after the actor began it, it returns `ErrAbandoned` while `fn` may still be running, so `fn` must not write to the caller's variables unless the caller waits for it some other way.
 
 **Errors and `OnError`**
 - **`OnError` gets every error no caller is waiting for:** a `Post`'s, and those of the actor's own events: work outcomes, timers, `Abandoned` events. It runs only on the actor's goroutine, so `Close` doesn't give it the `Post`s it drops.
@@ -309,5 +310,8 @@ From the independent review of fsmactor, 2026-11-29:
 - **`Stop()`, a shutdown that doesn't wait.** It begins the shutdown, as `Close` does, and returns at once; `Close(ctx)` is `Stop` and then the wait. It is safe from the `Runner`, `AfterEvent`, a `Later` and tracked work, where `Close` would wait for its own goroutine, so it is the way to shut down from inside: on a fatal error, say.
 
 - **`CallAs[T]`,** a generic helper over `Call` that type-asserts the reply's value, so a caller needn't, and gets `ErrReplyType`, naming both types, on a mismatch rather than a panic or a silent zero. A reply with no value, such as the default one, is `T`'s zero value. `T` is the one type argument to give; the rest are inferred from the actor.
+
+- **Documented, not changed:** an `Inspect` given up after the actor began it returns `ErrAbandoned` while `fn` may still run, so `fn` mustn't write to the caller's variables; and `AfterEvent` doesn't run after a `Later`, so a `Later` that changes the status republishes it itself.
+- **Later, not now:** a backoff for `RetryPolicy`, which today waits the same `After` before every retry.
 
 From slop-bot's adoption draft, 2026-11-29: after an event, the owner had nowhere to schedule its own work. Publish got no `Work`, the commit hook can't emit, and `w.After` posts to the machine, so a "carry on, save later" rewrite after a backoff would have had to be modelled in the definition. So `Config.Publish` became `Config.AfterEvent`, which also gets the `Work`, and `w.Later` was added: an owner-side timer whose function runs on the actor's goroutine between events, and posts nothing to the machine.
