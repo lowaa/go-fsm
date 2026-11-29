@@ -69,6 +69,12 @@ func (w *Work[S, E, C]) Go(fn func(ctx context.Context) (ev E, ok bool)) {
 // after an event: work for a state stops when the state is left. The actor
 // checks after each event's Fire, so a scope exited and entered again within
 // one Fire's chain of microsteps counts as still active.
+//
+// It is meant for the Runner, AfterEvent and a Later, on the actor's
+// goroutine: the actor checks the scopes as each returns, so work started
+// there for a scope that isn't active is cancelled at once. Started from any
+// other goroutine, it is checked only at the actor's next event, AfterEvent
+// or Later.
 func (w *Work[S, E, C]) GoScoped(scope S, fn func(ctx context.Context) (ev E, ok bool)) {
 	w.mu.Lock()
 	ctx, ok := w.enterLocked()

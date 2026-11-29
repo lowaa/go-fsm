@@ -3,6 +3,7 @@ package fsmactor
 import (
 	"context"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -119,6 +120,39 @@ func TestLaterNeverAfterClose(t *testing.T) {
 	none(t, ran, "Later after Close")
 	r.a.work.Later(0, fn)
 	assert.Empty(t, r.clock.Pending(), "a Later armed after Close")
+}
+
+// Scoped work started for a scope that isn't active, from a Later or from
+// AfterEvent rather than the Runner, is cancelled as soon as they return, not
+// at the next event, which may never come.
+func TestGoScopedForAnInactiveScopeOutsideTheRunner(t *testing.T) {
+	scoped := func(started chan<- context.Context) func(context.Context) (event, bool) {
+		return func(ctx context.Context) (event, bool) {
+			started <- ctx
+			<-ctx.Done()
+			return event{}, false
+		}
+	}
+	t.Run("Later", func(t *testing.T) {
+		r := newRig(t).run()
+		started := make(chan context.Context, 1)
+		r.a.work.Later(0, func(_ context.Context, v fsm.View[st], _ *tctx, w *workT) {
+			require.False(t, v.Is(busy))
+			w.GoScoped(busy, scoped(started))
+		})
+		r.clock.Advance(0)
+		recv(t, recv(t, started, "scoped work").Done(), "cancel after the Later")
+	})
+	t.Run("AfterEvent", func(t *testing.T) {
+		r := newRig(t)
+		started := make(chan context.Context, 1)
+		var once sync.Once
+		r.after = func(_ context.Context, _ fsm.View[st], _ *tctx, w *workT) {
+			once.Do(func() { w.GoScoped(busy, scoped(started)) })
+		}
+		r.run()
+		recv(t, recv(t, started, "scoped work").Done(), "cancel after AfterEvent")
+	})
 }
 
 // A Later that re-arms itself, as a backoff does, stops at Close.

@@ -196,6 +196,8 @@ func (a *Actor[S, K, E, C, F]) runBetween(ctx context.Context, env *envelope[E])
 		return
 	}
 	env.inspect(ctx)
+	// A Later may have started scoped work for a state that isn't active.
+	a.work.cancelExited(a.m.Is)
 	if env.inspected != nil {
 		env.inspected <- nil
 	}
@@ -271,9 +273,12 @@ func (a *Actor[S, K, E, C, F]) answer(env *envelope[E], err error) {
 	}
 }
 
+// afterEvent runs AfterEvent, then checks the scopes again: AfterEvent may
+// have started scoped work for a state that isn't active.
 func (a *Actor[S, K, E, C, F]) afterEvent(ctx context.Context) {
 	if a.cfg.AfterEvent != nil {
 		a.cfg.AfterEvent(ctx, a.m, a.m.Context(), a.work)
+		a.work.cancelExited(a.m.Is)
 	}
 }
 

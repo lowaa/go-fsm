@@ -227,6 +227,8 @@ The design above was silent on these, or, in two places, couldn't be built as wr
 
 **`AfterEvent`'s place.** It runs after the `Runner` has had the event's effects and scoped work of exited states has been cancelled, as `Publish` did, so it sees work the event started and stopped. It also runs after a refused commit's events are held, which nothing it is given can observe, so the order there is free. And it runs before the call's default reply, so a caller that reads what it published after its `Call` returns sees its own event. An explicit `Replier` is still answered earlier, in step 3, before the `Runner` runs. A caller answered that way may read the status before `AfterEvent` has updated it.
 
+**`GoScoped` is for the actor's goroutine.** It is meant for the `Runner`, `AfterEvent` and a `Later`. The actor checks the scopes after each event, after `AfterEvent`, and after each `Later` (and `Inspect`), so scoped work started there for a scope that isn't active is cancelled as soon as they return. Started from any other goroutine, such as from inside `w.Go` work, it is checked only at the actor's next event, `AfterEvent` or `Later`, since the machine can be read only on the actor's goroutine.
+
 **`Later`**
 - **It queues like an event,** at the back of the mailbox when it falls due, so it runs after the event in hand and before events posted after it fell due. It waits behind events held for a retry, as `Inspect` does. It isn't refused for room in a bounded mailbox, being the actor's own.
 - **`fn`'s `ctx` is the actor's.** It is cancelled at `Close`.
