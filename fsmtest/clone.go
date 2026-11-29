@@ -48,7 +48,7 @@ func Shared(fields ...string) Option {
 // Channels, funcs and unsafe pointers are never flagged, nor are the fields
 // named by Shared. Unexported fields are checked too. It returns true when
 // nothing was reported.
-func AssertDeepClone[C fsm.Cloner[C]](t testing.TB, c C, opts ...Option) bool {
+func AssertDeepClone[Ctx fsm.Cloner[Ctx]](t testing.TB, c Ctx, opts ...Option) bool {
 	t.Helper()
 	ck := &cloneCheck{shared: map[string]bool{}, seen: map[visit]bool{}}
 	for _, o := range opts {
