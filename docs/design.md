@@ -1,0 +1,550 @@
+# go-fsm design
+
+**Status:** draft, 2026-11-29. One question is open (see Open questions); the rest are answered (see Decisions). The API prototype is in `prototypes/`; no library code yet.
+**Module:** `github.com/lowaa/go-fsm`
+**First user:** slop-bot's agents, after WP3 of the slop-bot tech-debt plan. Its inventory (`~/workspace/docs/go-fsm-agent-inventory.md`) supplies the requirements this design is checked against.
+
+## Goals
+
+go-fsm is a statechart library for Go: typed, deterministic, and easy to test. A machine's whole behaviour is in one definition, which can be read, validated and drawn.
+
+It must support:
+
+- **Mealy and Moore actions together:** actions on transitions, and entry and exit actions on states.
+- **Requested effects:** a transition or action can ask its owner to run something, such as I/O or slow work, instead of doing it inside the machine. The machine returns the effects; the owner runs them and reports back with events.
+- **Transition guards:** pure functions of the context and the event.
+- **Entry and exit actions.**
+- **Self-transitions, both kinds:** an *external* one exits and re-enters the state, and an *internal* one runs only its action.
+- **Hierarchical states:** a composite state has children and an initial child. An event a child doesn't handle bubbles up to its ancestors, so a shared reaction is declared once.
+- **Parallel regions:** a parallel state's children are regions that are all active at once. slop-bot's agents need three (activity, lifecycle and turn), with guards that read across them.
+- **A typed context:** the data guards read and actions change, owned by the machine instance.
+- **History states, deep and shallow:** re-entering a composite through its history state returns to what was active inside it when it was last exited. Deep history restores the whole nested configuration, regions included; shallow history restores the direct child only.
+- **Restoring a saved snapshot:** a machine can start from a saved configuration and history, without running entry actions, for resuming after a restart.
+- **Saving before acting:** a commit hook runs after a transition is chosen and before any action. If it fails, nothing has run and the state is unchanged.
+
+## Non-goals (v1)
+
+These are left out to keep v1 small. Where the design leaves room for one, that's noted.
+
+- **SCXML compliance, or loading machines from XML or JSON.** Machines are Go code.
+- **Timers and delayed events.** The caller owns time and fires its own events. An action that wants a timer emits an effect asking for one, and the owner fires the event when it's due.
+- **Goroutines, locking or async actions.** A machine is driven by one goroutine, its owner's.
+- **Storing state.** The commit hook is the caller's code; go-fsm stores nothing.
+- **Generated code.**
+- **Durable effects.** Static effects are known before the commit, so a later version could let the commit hook store them with the state change (an outbox), and they'd still run after a crash. That would give at-least-once delivery, so those effects would have to be idempotent. Dynamic effects are only known once actions run, so they couldn't be stored that way. The design leaves room for this: static effects are already separate from dynamic ones.
+
+## Concepts
+
+| Term | Meaning |
+|---|---|
+| **Definition** | The machine's states, transitions, guards and actions. It's built once, validated, then immutable and safe to share. |
+| **Machine** | One instance of a definition: its configuration, its history records and its context. During `Fire` it also holds the queue of raised events, which is always empty when `Fire` returns. |
+| **State** | It is one of five kinds: a *leaf*; a *composite*, with children and exactly one active; a *parallel* state, whose children (regions) are all active at once; a *choice*, a transient pseudo-state resolved by guards the moment it's entered; or a *history* pseudo-state, which re-enters what its parent last had active. |
+| **History record** | What a composite state had active inside it when it was last exited, kept per machine instance for its history state. |
+| **Snapshot** | A configuration plus its history records: everything `Restore` needs to rebuild a machine. |
+| **Region** | A child of a parallel state. Each region is a composite with its own initial state. The regions are all active at once and each has its own active state, so an agent can be `Working` in its activity region, `Draining` in its lifecycle region and `Turning` in its turn region, all at the same time. Without regions, every combination would need a state of its own. |
+| **Configuration** | The active leaves: one per active region. Every ancestor of an active leaf is active too, so the leaves are enough to say which states are. |
+| **Event** | A value carrying a *kind*, which transitions match on, and a payload that guards and actions read. |
+| **Context** | The instance's data, of type `Ctx`. Guards read it; actions may change it. |
+| **Effect** | A value of type `Effect` that a transition or action emits for the owner to run, e.g. `StopConversation{Force: false}`. The machine never runs effects itself. |
+| **Microstep** | Handling one event: choose the transitions, commit, then run the exit, transition and entry actions. |
+| **Run-to-completion** | `Fire` handles its event, then every event the actions raised, before it returns. |
+
+## API sketch
+
+The API is illustrative; names are open to review. The prototypes in `prototypes/` compile against it.
+
+A definition is data: a `Spec` of states and transitions, written as struct literals. Each row stands alone, so a search for an event kind or a state finds every row that involves it, with its source and target, and a row is added or changed without regard to where it sits. People see the hierarchy in the diagram `Mermaid()` draws, and in the text listing `Describe()` prints (see Introspection). A nested builder could be added later, as a front end that produces the same `Spec`.
+
+```go
+// An event knows its kind; transitions match on the kind.
+type HasKind[Kind comparable] interface{ Kind() Kind }
+
+// The type parameters are the caller's types for states, event kinds, events,
+// the context and effects. Ctx is a pointer type (see Validation).
+type Definition[State, Kind comparable, Event HasKind[Kind], Ctx, Effect any] struct{ /* unexported */ }
+
+func Define[State, Kind comparable, Event HasKind[Kind], Ctx, Effect any](
+    spec *Spec[State, Kind, Event, Ctx, Effect]) (*Definition[State, Kind, Event, Ctx, Effect], error)
+
+type Spec[State, Kind comparable, Event HasKind[Kind], Ctx, Effect any] struct {
+    Root        State
+    States      []StateSpec[State, Event, Ctx, Effect]
+    Transitions []TransitionSpec[State, Kind, Event, Ctx, Effect]
+}
+// StateSpec: ID, Parent, Type, Initial, Default, Branches, Entry, Exit, Unused.
+// TransitionSpec: From, On, When, Else, Type, To, Do, Emit. BranchSpec: When, To.
+
+def, err := fsm.Define(&spec{
+    Root: Agent,
+    States: []state{
+        {ID: Agent, Type: fsm.Parallel},                              // its children are regions
+        {ID: Activity, Parent: Agent, Type: fsm.Composite, Initial: Running},
+        {ID: Running, Parent: Activity, Type: fsm.Composite, Initial: Busy},
+        {ID: Busy, Parent: Running, Type: fsm.Composite, Initial: Working},
+        {ID: Working, Parent: Busy,
+            Entry: []action{markTurnStart}, Exit: []action{recordTurnTime}},
+        {ID: AfterAttach, Parent: Running, Type: fsm.Choice, Branches: []branch{
+            {When: hasOpenAsk, To: WaitingUser},                      // tried in order: the first that passes wins
+            {When: isWorkingTicket, To: Working},
+            {To: Idle},                                               // the last branch has no guard: a choice is total
+        }},
+        {ID: RunningH, Parent: Running, Type: fsm.DeepHistory, Default: Idle}, // Default: used when Running has no record yet
+        {ID: BetweenH, Parent: Between, Type: fsm.ShallowHistory},    // no Default: Between's initial child
+        {ID: Held, Parent: Activity},                                 // a sibling of Running, so moving here exits Running
+        {ID: Paused, Parent: Running, Unused: true},                     // still being written: exempt from the reachability check
+        // ...
+    },
+    Transitions: []transition{
+        {From: Idle, On: KindTell, To: Working, Do: []action{deliver}},      // external
+        {From: Working, On: KindTell, Type: fsm.Internal, Do: []action{steer}}, // internal self
+        {From: Stalled, On: KindNudge, Type: fsm.Reenter, Do: []action{countNudge}}, // external self
+        {From: Between, On: KindAttach, When: hasConversation, To: Attached},
+        {From: Running, On: KindCrashed, To: Crashed},                   // bubbles from every Running descendant
+        {From: Exited, On: KindTell, Type: fsm.Ignore},               // handled: no transition, no error
+        {From: Working, On: KindAttach, To: Stopping,
+            Emit: []Effect{StopConversation{Force: false}}},          // a static effect, for the owner to run
+        {From: Stopping, On: KindStopped, To: Attached},              // the owner reports the outcome as an event
+        {From: Stopping, On: KindStopFailed, To: Crashed},
+        {From: Held, On: KindLimitReset, To: RunningH},                  // back to exactly where it was
+        // ...
+    },
+})                                       // validates; see Validation
+
+// Instances
+m := def.New(ctx0, opts)                 // not started yet, so the hooks can be attached first
+m.OnCommit(func(ctx context.Context, from, to *Snapshot[State], ev Event) error { ... })
+res, err := m.Start(ctx, Spawned{})      // enters the initial configuration: see Starting
+restored, err := def.Restore(ctx0, snap, opts) // started from a Snapshot[State]; no entry actions, no commit
+m.Snapshot()                             // the configuration and history records
+
+res, err := m.Fire(ctx, ev)              // runs to completion; res is never nil
+for _, f := range res.Effects { ... }    // the owner runs them, in order, and fires their outcomes
+res.Unprocessed                          // after an error part-way: the events not handled, in order
+m.Is(Busy)                               // true if Busy or any descendant is active
+m.Configuration()                        // the active leaves, in region order
+m.Context()                              // the Ctx
+m.Can(ev)                                // whether ev would be handled, guards included
+
+type Options[State comparable, Event any] struct {
+    MaxChain int                         // raised events per Fire; default 64
+    Observer Observer[State, Event]      // told of each microstep, and of ignored and unhandled events
+}
+
+// A View is a read-only look at the configuration, for guards and actions
+// that depend on another region.
+type View[State comparable] interface {
+    Is(s State) bool
+    Configuration() []State
+}
+
+// Out is an action's View, which can also raise events for this machine and
+// emit effects into the result.
+type Out[State comparable, Event, Effect any] interface {
+    View[State]
+    Raise(ev Event)
+    Emit(f Effect)
+}
+
+// Guards and actions are named, so the diagram, the listing and the observer
+// can show them: Go has no usable name for a closure. A zero Guard means none.
+type Guard[State comparable, Event, Ctx any] struct {
+    Name string
+    Fn   func(c Ctx, ev Event, in View[State]) bool
+}
+type Action[State comparable, Event, Ctx, Effect any] struct {
+    Name string
+    Fn   func(ctx context.Context, c Ctx, ev Event, out Out[State, Event, Effect])
+}
+
+type Result[Event, Effect any] struct {
+    Effects     []Effect
+    Unprocessed []Event
+}
+
+def.Mermaid()                            // a state diagram of the definition
+def.Describe()                           // a text listing of every state and transition
+```
+
+At the call site, aliases keep the type parameters out of view. Guards and actions need only three or four of them:
+
+```go
+type (
+    spec       = fsm.Spec[AgentState, EventKind, AgentEvent, *agentContext, AgentEffect]
+    state      = fsm.StateSpec[AgentState, AgentEvent, *agentContext, AgentEffect]
+    transition = fsm.TransitionSpec[AgentState, EventKind, AgentEvent, *agentContext, AgentEffect]
+    branch     = fsm.BranchSpec[AgentState, AgentEvent, *agentContext]
+    guard      = fsm.Guard[AgentState, AgentEvent, *agentContext]
+    action     = fsm.Action[AgentState, AgentEvent, *agentContext, AgentEffect]
+    machine    = fsm.Machine[AgentState, EventKind, AgentEvent, *agentContext, AgentEffect]
+    view       = fsm.View[AgentState]
+)
+
+var hasOpenAsk = guard{Name: "has an open ask", Fn: func(c *agentContext, _ AgentEvent, _ view) bool {
+    return c.OpenAsks > 0
+}}
+```
+
+**Reading an event's fields.** Events are usually a sum type (an interface), so a guard on one kind has to assert the event's type. A small generic helper in the caller's package narrows a guard to one event type: `on("clean exit", func(c *agentContext, ev Exited, in view) bool { ... })`, with any other event failing the guard. The library can't export it with type inference, because Go can't infer the context and event types from the result, so the docs show the pattern instead.
+
+### Starting
+
+`def.New` makes a machine that hasn't entered anything yet, so the commit hook can be attached before the first commit. `m.Start(ctx, ev)` then enters the initial configuration as a microstep of its own:
+- the commit sees `from` as an empty snapshot
+- entry actions run with `ev`, the owner's event for the start, such as `Spawned{}`
+- their effects and raised events come back in the result, as from `Fire`
+
+`ev` is only for the entry actions: it's never matched against transitions. If the initial commit fails, nothing has started: `Start` returns `ErrCommit`, and may be called again. Once that commit succeeds, the machine has started, even if a raised event then fails, which comes back in `res.Unprocessed` as from `Fire`. `Fire` before `Start` returns `ErrNotStarted`, and `Start` on a started machine returns `ErrStarted`. After `Start`'s own errors (`ErrCommit` on the initial commit, `ErrStarted`, `ErrReentrant`), `res.Unprocessed` is empty, as `ev` isn't an event to fire. `Restore` returns a machine that has already started.
+
+## Semantics
+
+### Choosing transitions
+
+For an event `ev` in configuration `cfg`:
+
+1. **One candidate per active leaf.** Walk from the leaf up through its ancestors. The first state with transitions for `ev.Kind()`, `Ignore` ones included, whose guards let one through, supplies the leaf's candidate. A state's own transitions override its ancestors': the inner state wins.
+2. **Guards.** Of that state's transitions for the kind, keep those whose guard passes (no guard means it always passes).
+   - More than one passing is `ErrAmbiguous`. Guards on one state and kind must be mutually exclusive. There is no first-wins, so the order of declaration never changes behaviour.
+   - A transition with `Else: true` is taken only if no guarded transition passes. There can be at most one, and it has no guard of its own.
+   - If nothing passes and there's no `Else`, the search goes on up the ancestors.
+   - **An `Ignore` that passes is the leaf's candidate.** It handles the event for that leaf, so the search stops there: nothing above it sees the event from that leaf. An `Ignore` may have a guard, which makes it a guarded drop, but no target, actions or effects. So `{From: Attached, On: KindExited, Type: Ignore}` keeps an attached agent attached, although `Running` above it handles `KindExited`. An `Ignore` can also be the `Else` of guarded transitions ("if g, go to Y; otherwise drop it"). It only decides for its own leaf, though: another region's transition chosen in the same microstep can still exit the state, and an `Ignore` or internal transition exits nothing, so it doesn't conflict with one that does. (An internal transition on a state that's exited that way still runs its action, after the exit actions, as in SCXML.)
+3. **Dedup.** Every leaf contributes at most one candidate. A transition reached from several leaves, as on a parallel state's ancestor, is counted once. A region with a parallel state nested inside it has several leaves, and each may contribute; rule 4 sorts out what they share.
+4. **Conflicts.** Two chosen transitions conflict when their exit sets overlap (see Transition domains). `Ignore` and internal transitions exit nothing, so they never conflict.
+   - If one's source is a descendant of the other's, the descendant's transition wins. This is the inner-wins rule again.
+   - Otherwise it's `ErrConflict`. SCXML resolves this by document order; we report it, because a conflict between unrelated regions is a modelling mistake.
+5. **Unhandled.** If no leaf found a candidate, `Fire` returns `ErrUnhandled`, with the configuration unchanged. An event that's deliberately dropped is declared with `Ignore`, so it's never confused with one the machine missed.
+
+Guards must have no side effects, and they get no `context.Context` because they must not do I/O. A guard that depends on another region reads it through its `View`, which shows the configuration as it was before the microstep, the same for every guard in it. Anything a guard needs from outside, such as a ticket's status or open asks, goes into the event's payload or into the context before `Fire`. That keeps a guard a pure function, so it can be tested with a table.
+
+### Transition domains
+
+What a transition exits and enters follows from its *domain*, as in SCXML. In SCXML's terms, go-fsm's default transition type, `Normal`, is SCXML's `type="internal"`, which is local when it can be; `Reenter` is SCXML's default, `type="external"`; and go-fsm's `Internal` is SCXML's targetless transition. Its target is the state it finally lands on, after resolving any choices on the way. A choice is shorthand for the transitions it stands for, so it plays no part in the domain. The whole machine sits inside an implicit top state, which is a composite, so every transition has a domain.
+
+- **The domain.** If the transition isn't a `Reenter`, its source is a composite, and its target is inside the source, the domain is the source. This is a *local* transition: the source isn't exited. Otherwise the domain is the innermost composite that's a proper ancestor of both source and target. A parallel state is never a domain, because exiting part of one would leave its regions out of step.
+- **The exit set** is every active state below the domain, exited innermost first.
+- **The entry set** is the path from below the domain down to the target, then the target's default entry (its initial child, recursively), outermost first. Entering a parallel state enters all its regions: the one on the path to the target, and the others by their defaults.
+
+What that means in practice:
+
+| Transition | Exits | Enters |
+|---|---|---|
+| `{From: Running, To: Exited}`, `Exited` inside `Running` | `Running`'s active descendants | the path to `Exited` |
+| `{From: Working, To: Idle}`, both under `Running` | `Working`, `Busy` | `Between`, `Idle` |
+| `{From: Working, To: Busy}`, target an ancestor | `Working`, `Busy` | `Busy`, then its initial child |
+| `{From: Stalled, Type: Reenter}` | `Stalled` and its descendants | `Stalled`, by default |
+| `{From: Running, Type: Reenter, To: RunningH}` | `Running`, recording its history | `Running`, then back to what it had |
+| `{From: P, To: x}`, `P` parallel, `x` in one of its regions | `P`, all its regions | `P`, every region: `x`'s down to `x`, the others by default |
+| `Internal`, `Ignore` | nothing | nothing |
+
+- **`Reenter`** restarts its source: the domain is always a proper ancestor, so the source is exited and entered again. Without `To` it lands on the source's default entry; with `To`, which must be inside the source, it lands there.
+- **No transition crosses between regions, or resets one.** Three kinds of transition would exit the whole parallel state and reset its other regions, which is never what's meant:
+  - a transition whose source and target are in different regions of the same parallel state (a target that is itself a region counts as in that region)
+  - a transition from inside a region to the region itself
+  - a `Reenter` on a region
+
+  `Define` rejects all three. Targeting the parallel state itself, or a `Reenter` on it, is fine: that restarts every region, deliberately. One region moves another by raising an event that the other handles. Leaving a parallel state for a state outside it, from any region, is fine. It exits every region.
+- **The static rules apply to every route.** A transition that goes through choices is checked on each route through them, to each final target. That covers:
+  - crossing or resetting regions
+  - targeting a parent's history from inside it (see History)
+  - a `Reenter` whose final target isn't inside its source
+
+  A route that lands back on the source is allowed: it's a choice's way of saying "stay", and it exits and re-enters the source like a `Reenter`.
+- **Choices are resolved while choosing.** Conflicts (rule 4 of Choosing transitions) need exit sets, which need the final targets, so choices are resolved then. Guards are pure, so resolving them early changes nothing.
+
+### Executing a microstep
+
+The chosen transitions run as one microstep, in this order:
+
+1. **Resolve the target configuration.** The order is:
+   - Work out each transition's exit and entry sets: choices are resolved by their branches (see Choices), and entering a composite or parallel state enters its defaults.
+   - The new history records: every composite in an exit set that has a history state records what it had active when it was exited.
+   - Then history states in the entry sets are replaced by their records, the ones just written included (see History).
+
+   All of this happens before anything runs, so the commit sees the final target.
+2. **Commit.** `OnCommit(from, to, ev)` runs once for a microstep that exits or enters any state, with the whole before and after snapshots: configurations and history records. A `Reenter` commits even though the configuration is unchanged; a microstep of only internal or `Ignore` transitions doesn't commit. If the commit returns an error, the microstep is aborted: none of its actions run, and the configuration and history records are as before it. `Fire` returns `ErrCommit` wrapping the error.
+3. **Exit actions,** in exactly the reverse of the order the states would be entered: innermost first, and the last region first, as SCXML exits in reverse document order.
+4. **Transition actions,** in the order the transitions were chosen (region order).
+5. **The configuration becomes the target.**
+6. **Entry actions,** outermost first, depth first, and regions in declaration order: for `P{R1{y1}, R2{x2}}`, that's `P`, `R1`, `y1`, `R2`, `x2`. Exits of the same states run `x2`, `R2`, `y1`, `R1`, `P`.
+7. **Effects** are appended to the result in the order they were produced:
+   - the exit actions' effects
+   - then, transition by transition, that transition's static effects (`Emit`) followed by those its actions emitted
+   - then the entry actions' effects
+8. **Raised events.** Events raised by any action join the machine's internal queue. `Fire` then handles each in turn as its own microstep, until the queue is empty, so they're handled before anything the owner fires next.
+
+During exit and transition actions, an action's `out` shows the old configuration; during entry actions it shows the new one.
+
+**Errors part-way through a chain.** Each microstep that completed stays done: its configuration, history records and effects stand, and its effects are returned. The first error ends `Fire`. Every event `Fire` took but didn't finish is returned in `res.Unprocessed`, in order: the one whose microstep failed, or for `ErrLivelock` the raised event past the limit, and every raised event queued behind it. When the error comes before any microstep (`ErrNotStarted`, `ErrReentrant`), that's `ev` itself. The machine's queue is always empty when `Fire` returns, so nothing the owner hasn't seen is handled later. The owner decides what to do with them: fire them again after a failed commit, say, or log them.
+
+**Bounded chains.** A run of raised events longer than a configurable limit (`Options.MaxChain`, default 64) ends with `ErrLivelock`, as above.
+
+**The result.** `Fire` always returns a non-nil `*Result`, with an error or without, so the owner can read `res.Effects` and `res.Unprocessed` before checking the error.
+
+### Actions and effects
+
+There are two ways for a transition to cause work, and they're used for different things:
+
+| | Actions (callbacks) | Effects (requests) |
+|---|---|---|
+| Runs | inside `Fire`, synchronously | after `Fire` returns, by the owner |
+| For | changing the context in memory: counters, declarations, timestamps | anything with I/O or that can be slow or fail: stopping a conversation, git, sending a message, starting a timer |
+| Outcome | none; an action can't fail (below) | reported back by the owner as an event, e.g. `KindStopped` or `KindStopFailed` |
+| Testing | assert on the context | assert on `res.Effects` as plain values, with no fakes needed |
+
+- **Order.** `Fire` returns every effect produced during its run-to-completion, across all its microsteps, in the order they were produced. The owner runs them in that order, or starts them in that order if it runs them concurrently. go-fsm doesn't care which.
+- **The commit comes first.** Effects are returned only for microsteps that completed: committed, or with nothing to commit (internal transitions). An aborted microstep (`ErrCommit`) returns none, so no external work starts for a transition that was never recorded.
+- **An error part-way** returns the effects of the microsteps that completed, alongside the error (see Executing a microstep). Those transitions happened, so their work must still run.
+- **Timers are effects too.** An action that wants a timer emits an effect asking for it, and the owner fires the event when it's due.
+- **No effects inside the machine.** An action never runs I/O itself: it emits an effect. That's what keeps `Fire` fast and the machine testable, and for slop-bot it keeps slow work off the agent's loop (CONC-4).
+
+**Actions don't return errors.** Once the commit has succeeded, the transition has happened, so an action failing is a new fact, not a reason to undo it. Anything that can fail belongs in an effect, whose outcome comes back as an event (`KindStopFailed`, say), which the machine handles like any other. That keeps the recorded state truthful and puts failure handling in the definition, where it can be seen. A panic in an action is a programming error: it isn't recovered.
+
+
+### Choices
+
+A choice is shorthand for guarded transitions: the transition's own guard decides whether it fires, and the choice's branches then decide where it lands.
+
+- **Branches are tried in order,** and the first whose guard passes wins. A choice is declared in one place, as one list, and most choices are priority lists ("an open ask, else a failed turn, else blockers, else a nudge"), so this reads like `if / else if / else`. `Mermaid()` numbers the branches, so the diagram shows the order. This is the one exception to exclusive guards: ordinary transitions are spread across states and levels, so making their order matter would be a trap.
+- **A choice is total.** Its last branch has no guard, so a transition that reaches it always lands somewhere.
+- **Choices chain, but never in a cycle.** A branch may target another choice or a history state. `Define` rejects any cycle through choices, since guards see the same state all the way round and resolution would never end. A composite's initial child and a history state's `Default` can't be choices: those entries have no transition, so there's nothing for a choice to be shorthand for.
+- **Its guards run before any action.** They see the context and the event as they were before the microstep, not changes made by the transition's own actions, because the target must be known before the commit. In UML terms that makes it a *junction*: UML's *choice* is evaluated after the transition's actions. A decision that depends on what an action did is made by the action raising an event, and the next microstep deciding.
+
+### Self-transitions
+
+| Declared as | Exit and entry | Commit | Use |
+|---|---|---|---|
+| `Type: fsm.Internal` | No | No | Change the context without changing state, e.g. steer a running turn |
+| `Type: fsm.Reenter` | Yes, for the state and its active descendants | Yes, even when the configuration comes back the same | Restart a state, running its exit and entry actions again, e.g. begin a fresh nudge cycle |
+
+A `Normal` transition whose target is its own source is rejected: it's spelt `Reenter`, so the intent is clear.
+
+### History
+
+A history state is a pseudo-state, a child of the composite state it remembers (its *parent*). A region is a composite, so a region can have one, and a deep history on a composite records through any parallel states nested below it. It has no actions and no transitions of its own; transitions only target it.
+
+- **Recording.** Whenever a microstep exits the parent, the parent's record is set to what it had active at that moment:
+  - **deep history** records every active leaf below the parent, through nested composites and parallel regions
+  - **shallow history** records only the parent's active child
+
+  The record is replaced on each exit; there is one record per parent, not a stack. A parent with both a deep and a shallow history state keeps the deep record, and the shallow one is derived from it: its active child is the one that contains the recorded leaves. A re-entering self-transition (`Reenter`) on the parent, or on an ancestor of it, counts as an exit and records too.
+- **Entering.** A transition targeting a history state enters the recorded states, as an ordinary entry, outermost first with every entry action. Under shallow history, the recorded child then has its default entry: its initial child if it's a composite, every region if it's a parallel state. If the parent has no record yet, the history state's `Default` is used; without one, it's the parent's own initial entry.
+- **Within a single microstep,** the records are written as the exit set is worked out, and history is resolved after that, as SCXML does. So a transition that exits a parent and enters it again through its history lands on exactly what it just left. That happens when the transition is declared on an ancestor of the parent: with the agent in `Working`, `{From: Activity, On: KindRefresh, To: RunningH}` exits `Running`, recording `Working`, and comes back to `Working`, running `Running`'s and `Working`'s exit and entry actions.
+- **A state can't target its own parent's history from inside without restarting it.** A transition from inside the parent (or from the parent) into the parent's history state is local, so it doesn't exit the parent (see Transition domains), and would land on the record of some earlier exit, which is never what's meant. `Define` rejects it, on every route through choices. `{From: Running, Type: Reenter, To: RunningH}` is the way to restart the parent and come back to where it was.
+- **Defaults.** A shallow history's `Default` is a direct child of the parent; a deep history's is any state inside it. Neither may be a choice or a history state, and nor may a composite's `Initial`, so an entry with no record always ends somewhere.
+- **Entry actions run again.** Re-entering through history is an ordinary entry, so every entry action on the way down runs. An entry action that should happen once, such as telling the user an agent has stalled, belongs on the transition into the state instead.
+- **Choices are never recorded,** because they're transient. A recorded state always exists in the definition, since definitions are immutable.
+- **Persistence.** The records are part of the machine's snapshot. The commit hook sees them change, and `Restore` takes them back, so a machine resumed after a restart still remembers where each composite was. A caller that doesn't need that across restarts can store only the configuration, and restored history is then empty, which falls back to the defaults.
+
+**The interrupting state must be outside the parent.** A record is written only when its parent is exited, so a state that interrupts the parent's children can't be their sibling: moving to a sibling doesn't exit the parent. For an agent held at its usage limit, `Held` sits beside `Running`, which holds the history state, as `Activity{Running{..., RunningH}, Held}`.
+
+Use history for "resume exactly where it was" after an interruption, such as an agent held at its plan's usage limit going back to the waiting state it left. Use a choice for "go to where it should be now", when facts may have changed during the interruption.
+
+### Restore
+
+`def.Restore(c, snap, opts)` builds a machine from a snapshot without running any entry action and without calling the commit hook. It fills in ancestors from the active leaves, and each leaf must be in a different region. It rejects:
+
+- a leaf that's unknown or isn't a leaf
+- an empty configuration
+- two leaves whose lowest common ancestor isn't a parallel state, as two leaves can only be active together in different regions
+- a configuration that leaves a region with no active leaf
+- a choice or history state among the active states
+- a history record for a state with no history state, or one naming states outside its parent
+- a deep record whose leaves aren't a legal configuration of the parent, or a record for a parent with only a shallow history state that isn't exactly one direct child, or names a choice or a history state
+
+This is how slop-bot resumes an agent from `state.db`, so it must never quietly fix a stored snapshot that's invalid.
+
+Because no entry action runs, nothing they would have started is running either. An owner that keeps timers or other work going for some states starts them itself after `Restore`, from `m.Configuration()`.
+
+### Concurrency
+
+A Machine isn't safe for concurrent use. Its owner, slop-bot's per-agent actor, is the only goroutine that calls it. Calling `Fire` on a machine from inside its own `Fire` (from an action, the commit hook or the observer) gets `ErrReentrant`; an action should use `out.Raise`. A Definition is immutable and may be shared. The snapshots the commit hook and the observer get are copies, which they may keep.
+
+## Validation
+
+`Define` returns every problem it finds, joined into one error, not just the first.
+
+It rejects:
+- a parent or target that doesn't exist, or a cycle of parents
+- a state other than the `Root` with no parent, or a state whose ID is the zero value of the state type (a zero `Parent` means none, so the zero value can't name a state: start an `iota` enum at 1)
+- a field that doesn't apply to the state's or transition's type, such as an `Initial` on a leaf, `Branches` on a composite, or a `To` on an internal transition. The struct has every type's fields, so these compile, and `Define` names each one
+- a composite with no initial child, or an initial state that isn't its child
+- a parallel state with fewer than two regions, or a region that isn't a composite
+- a choice whose last branch has a guard, a branch other than the last without one, or a choice with transitions of its own
+- a state and event kind with more than one transition without a guard (including `Ignore`s), an unguarded transition beside guarded ones (that's what `Else` is for), more than one `Else`, or an `Else` with a guard
+- a transition with the zero value of the event kind (start an `iota` enum at 1, so a row that forgets `On` doesn't quietly match the first kind)
+- a transition between two regions of the same parallel state, from inside a region to the region itself, or a `Reenter` on a region (see Transition domains), on every route through choices; a `Normal` transition whose target is its source; a `Reenter` whose final target, on any route, isn't inside its source
+- a cycle through choices
+- a choice or a history state as a composite's `Initial` or as a history state's `Default`; a shallow history's `Default` that isn't a direct child of its parent, or a deep one's outside it
+- a non-`Reenter` transition into a history state from its parent or from inside it, on every route through choices (see History)
+- a guard or action without a name (see Introspection)
+- a `Ctx` type that isn't a pointer: actions change the context, and with a value type every change would be made to a copy and lost
+- a history state whose parent isn't a composite, more than one history state of each kind per parent, or a history state with transitions of its own
+- a state that can't be reached from the initial configuration, unless it's marked `Unused`
+- a state marked `Unused` that *is* reachable from the initial configuration, so the marker is removed once the state is wired in. It's the same idea as a linter's report of an unused suppression.
+
+**Unused states.** `Unused` is for a definition that's still being written: a state that's declared, perhaps with its own transitions, but that nothing leads to yet. The reachability check starts from the initial configuration and from every unused state, so the states that are reachable only through an unused one are exempt too, and don't need marking themselves. Marking a composite or parallel state also covers its descendants. Everything else is still checked on unused states, so their transitions must be valid. `Mermaid()` draws them dashed.
+
+Exclusive guards can't be checked statically. `ErrAmbiguous` catches them when they fire, and the test helpers catch them in tests (below).
+
+## Introspection and observability
+
+- **`Configuration`, `Is` and `Can`:** for callers and tests.
+- **Names.** Every guard and action has a `Name`, which `Define` requires, because Go has no usable name for a closure: one made by a helper such as `on` reports itself as `on[...].func1`. The diagram, the listing and the observer all show the names. An effect is shown by its type.
+- **`def.Mermaid()`:** draws the definition as a state diagram, with regions as parallel blocks, guards as edge labels, and choice branches numbered in order. slop-bot's docs can embed the agent machine and regenerate it, with a golden test so the diagram can't drift from the code.
+- **`def.Describe()`:** a text listing of the definition: the state tree, indented, with each state's transitions under it. It's the reading view of the hierarchy for anyone without a diagram renderer, agents included, and it gets a golden test too.
+- **An `Observer`** (`Options.Observer`): called with each microstep (its event, the names of its transitions, and the snapshots before and after) and with each ignored or unhandled event. The caller supplies the logger, as the repo's rule is to inject loggers. go-fsm doesn't log.
+
+## Errors
+
+These are sentinel errors, for checking with `errors.Is`. They wrap details: the state, the event kind, and the transitions involved.
+
+| Error | When |
+|---|---|
+| `ErrUnhandled` | No transition and no `Ignore` for the event |
+| `ErrAmbiguous` | More than one guard passed on one state and kind |
+| `ErrConflict` | Two regions chose transitions with overlapping exits |
+| `ErrCommit` | The commit hook failed; that microstep's actions didn't run |
+| `ErrLivelock` | Raised events went past the chain limit |
+| `ErrReentrant` | `Fire` or `Start` was called from inside the machine's own `Fire` or `Start`: an action, the commit hook or the observer |
+| `ErrNotStarted`, `ErrStarted` | `Fire` before `Start`, or `Start` twice |
+| `ErrInvalidSnapshot` | `Restore` was given an impossible configuration or history record |
+
+## Testing
+
+- **Unit tests:** one table test per semantic rule: bubbling, inner-wins, ambiguity, else, region dedup, conflict, commit-abort, the order of exit, transition and entry actions, internal against external self-transitions, choice resolution, the raised-event queue and its limit, restore, and validation.
+  - **Effects:** static and dynamic effects in production order across microsteps, none for an aborted commit, and those of completed microsteps returned alongside a later error, with the unhandled events in `Unprocessed`.
+  - **Domains:** local transitions to a descendant, ancestor targets, exits up to the domain, a parallel source, entering a parallel state's other regions, `Reenter` with and without `To`, the exit and entry order across regions, `Ignore` stopping the search, and every per-route rejection through choices.
+  - **History:** deep and shallow recording, through nested composites and parallel regions; the default when there's no record; re-entry running every entry action; `Reenter` on the parent recording; a microstep that exits and re-enters through history; and a snapshot round trip through `Restore`. Every rule is negative-tested: break the rule in the code and its test must fail.
+- **Fuzzing:** random sequences of events against several fixed sample machines, checking invariants after every `Fire`:
+  - the configuration is legal
+  - the commit hook ran exactly once for each microstep that exited or entered a state (a `Reenter` included), and never for an internal-only one
+  - entry and exit actions balance for every state
+  - `Is` agrees with `Configuration`
+  - every history record is a legal configuration of its parent, and entering through it yields exactly the recorded states
+- **A test helper,** `fsmtest.Exhaust(def, events)`, that fires every event kind in every reachable configuration. It reports `ErrAmbiguous`, `ErrConflict` and `ErrUnhandled` cases, so a definition's guards and coverage are checked in its owner's own tests.
+- **Golden tests** for `Mermaid()` and `Describe()`. The golden files are generated, so their directory gets a `.gitattributes` with `linguist-generated=true`.
+- **Tooling:** testify only, and nothing beyond the standard library at runtime.
+
+## How slop-bot's agents would use it
+
+This is an outline, not every state or transition; the mapping is worked out when slop-bot adopts go-fsm. It follows the WP3 inventory and `phase.go`.
+
+```mermaid
+stateDiagram-v2
+    state Agent {
+        state Activity {
+            [*] --> Starting
+            Starting --> Busy
+            state Busy {
+                Refining
+                Working
+            }
+            state Between {
+                Idle
+                WaitingUser
+                Discussion
+                WaitingMerge
+                Stalled
+            }
+            Busy --> Between : turn ended
+            Between --> Busy : tell / ticket sync
+            Between --> Attached : attach
+            Busy --> Attached : attach
+            Attached --> AfterAttach : hand back
+            state AfterAttach <<choice>>
+            AfterAttach --> Between
+            AfterAttach --> Busy
+            state Dead {
+                Exited
+                Crashed
+            }
+            Dead --> Idle : resume
+            state Ended {
+                Released
+                Done
+            }
+        }
+        --
+        state Lifecycle {
+            [*] --> LifeLive
+            LifeLive --> Attaching
+            LifeLive --> Parking
+            LifeLive --> Finishing
+            LifeLive --> Draining
+            Draining --> Ending
+        }
+        --
+        state Turn {
+            [*] --> TurnNone
+            TurnNone --> Turning
+            Turning --> Settling
+            Settling --> TurnNone
+        }
+    }
+```
+
+- **Only Activity is stored.** The commit hook writes `state.db` when Activity's leaf changes, and skips it when only Lifecycle or Turn moved.
+- **A failed write.** The library aborts a microstep only when the hook returns an error, so the owner chooses. WP3 (d) keeps the move in memory, marks the record dirty and rewrites it later. Its hook does just that: it marks the record dirty, arms the rewrite, and returns nil. An owner that would rather refuse the move returns the error. It then gets the event back in `res.Unprocessed` (a raised one included) to fire again.
+- **Restore** takes the stored Activity leaf, with `LifeLive` and `TurnNone`, and the stored history records if Activity has a history state.
+- **History:** a deep history state on Activity would let a future `Held` state (the plan's usage limit) resume exactly where the agent was. The return from an abandoned attach stays a choice, because the agent's asks and declarations may have changed while a person was attached.
+- **Guards across regions,** such as "parkable only with no turn, while live, and between turns", read the guard's `View`. That takes the place of today's `active()`, which combines five flags.
+- **Lifecycle overrides:** "draining from anywhere but ending" is a single transition on a composite holding every Lifecycle state but `Ending`, not one per state.
+- **The stall timer** is re-armed by every harness event. The actor does that itself as each event arrives, since it's about the event stream, not the machine's state, and fires a stall event when the timer goes off. Doing it in the machine would need a transition that every state shares, and an inner state handling the same event would shadow it.
+- **The event kinds** are WP3 (d)'s `agentEvent` sum type, one kind per trigger in the inventory. The harness events, timers, API calls and ticket syncs all already arrive through one mailbox.
+- **External reads** (a ticket's status, open asks, blockers, the nudge count) are loaded into the event or the context by the actor before `Fire`. Guards stay pure.
+- **Effects** are WP3 (d)'s slow work: stopping or interrupting a conversation, creating worktrees, a TUI send, a delivery. The actor runs them off its loop and posts their outcomes back to its mailbox as events.
+
+## Project setup
+
+- **Code:** one package, `fsm`, plus `fsmtest` for the helpers. Go 1.27, generics throughout.
+- **`test.sh`:** gofmt, `go vet`, staticcheck, and `go test -race` with fuzz seeds. It's the same command locally and in CI.
+- **CI:** a small GitHub Actions workflow running `test.sh`, with actions pinned by SHA as in slop-factory.
+- **Releases:** semver tags. slop-bot requires a tagged version, so it doesn't need a `replace`.
+
+## Decisions
+
+These were open questions in the first draft. The user's answers, 2026-11-29:
+
+1. **Actions don't return errors.** Failures come back as events, and nothing is rolled back. The machine itself stays synchronous: `Fire` does all its work before it returns. What makes the whole system asynchronous is that slow or failing work is an effect, run by the owner, with its outcome reported back later as an event.
+2. **Conflicts between regions are errors** (`ErrConflict`), not settled by declaration order.
+3. **Guards are pure:** no I/O and no `context.Context`. Outside data is loaded into the event or the context before `Fire`.
+4. **Choice states are in v1.** A choice is shorthand for guarded transitions: the transition's own guard decides whether it fires, and the choice's guards then decide where it lands. A choice must be total, so a transition that reaches one always lands somewhere.
+5. **History records are part of the snapshot,** so they survive a restart when the caller stores them.
+6. **An unreachable state fails the build,** unless it's marked `Unused`. Unfinished states can then sit in a definition while it's being written (see Validation).
+7. **Five type parameters,** hidden behind aliases at the call site.
+8. **Durable effects are left for later** (see Non-goals).
+
+From the API prototypes (`prototypes/`), 2026-11-29:
+
+9. **A definition is data,** a `Spec` of struct literals, not a fluent or nested builder. Each row stands alone, which suits searching and editing, by people and agents alike, and suits large machines. The hierarchy is read from `Mermaid()` and `Describe()`. A nested builder may be added later as a front end that produces a `Spec`.
+10. **A choice's branches are tried in order,** first match wins. Ordinary transitions keep exclusive guards.
+11. **Guards and actions get a read-only `View` of the configuration,** instead of reaching the machine through the context. Nothing has to be wired up after `New` or `Restore`, a guard can't fire the machine, and what it sees is exact: the configuration before the microstep.
+12. **Type parameters have descriptive names** (`State`, `Kind`, `Event`, `Ctx`, `Effect`) in declarations, as godoc shows them. Method receivers may use short names.
+
+From the second review, of the design against itself and the prototype, 2026-11-29. Each resolves a gap or a contradiction; the user can revisit any of them:
+
+13. **Transition domains follow SCXML** (Transition domains): the least common composite ancestor, entering every region of a parallel state on the way. A target inside a composite source is a *local* transition that doesn't exit the source. `Reenter`, with an optional `To` inside the source, restarts it. In SCXML's terms the default type, `Normal`, is `type="internal"`. Transitions between two regions of one parallel state, into a region from inside it, and a `Reenter` on a region, are rejected.
+14. **`Ignore` is a candidate,** so it stops the search for its leaf. It may be guarded, but has no target, actions or effects.
+15. **History is resolved after the exits record,** as in SCXML, so a parent exited and re-entered through its history in one microstep lands on what it just left. A local transition into a parent's history from inside the parent is rejected (`Reenter` with `To` is the way). History states belong to composites only, and no `Initial` or `Default` is a choice or a history state.
+16. **An error part-way through a chain** leaves the completed microsteps done, and returns the unhandled events in `res.Unprocessed`. The queue is always empty when `Fire` returns, and the result is never nil.
+17. **Machines start explicitly:** `New`, then the hooks, then `Start(ctx, ev)`, which commits and runs the initial entry like any microstep.
+18. **Guards and actions are named,** with `Name` required, so the diagram and listing can label them.
+19. **Validation also rejects** choice cycles, an unguarded transition beside guarded ones, a zero event kind, a `Normal` self-transition (spelt `Reenter`), and a `Ctx` that isn't a pointer.
+20. **A failed commit is the owner's to handle:** returning an error aborts the microstep, and returning nil after marking a record dirty keeps the move (slop-bot's WP3 behaviour).
+
+## Open questions
+
+1. **Should the commit see the context?** The commit runs before any action, so it sees the state's move but not the context changes the actions make. slop-bot persists some of its context (declarations and their summaries, the slot it holds).
+
+   **As designed now:** the owner writes the context after `Fire`, separately from the state. A crash between the two writes loses the context change.
+
+   **The alternative:** run each microstep's actions on a copy of the context, commit the new state *and* the new context together, and only then make both current.
+   - **Gained:** a failed commit still leaves nothing changed. The copy is discarded, and no effect has been returned, so nothing outside the machine has happened. The guarantee becomes "commit before anything outside the machine sees the move", which is what "commit before any action" was for.
+   - **Gained:** dynamic effects are known at commit time too. So durable effects (see Non-goals) could cover them as well as static ones.
+   - **Cost:** the context type needs a `Clone()` that copies deeply. A shallow copy shares slices and maps, so an action writing into one would change the live context even when the commit fails. That's a silent break of the guarantee, and the library can't detect it.
+   - **Cost:** the context the owner passed to `New` stops being current after the first microstep. The owner must reach it through `m.Context()` every time, including to load outside facts before `Fire`, and an owner that keeps the original pointer writes to a dead copy.
+   - **Cost:** the library can't tell whether an action changed the context. So the commit runs for every microstep, internal transitions included, and the hook decides whether there's anything to write. That changes the Self-transitions table and the commit rule.
+
+   - **Ripples:** `OnCommit` gains the context, so the hook's signature changes. "Commit before any action" is stated in several places, and each would change: the Goals, steps 2 to 4 of Executing a microstep, "The commit comes first", Starting, and the fuzz invariant. A deep copy is made for every microstep, internal ones included. That's cheap for slop-bot's small context, but a cost a large one would feel.
+
+   Recommended: the copy, because slop-bot's first need is persisting exactly this. The costs fall on the context type, which slop-bot owns and can test (a `Clone` test per field). If deep copies prove too error-prone, the fallback is the current design plus a write after `Fire`.
