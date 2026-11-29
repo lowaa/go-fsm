@@ -498,13 +498,16 @@ These are sentinel errors, for checking with `errors.Is`. They wrap details: the
   - `Is` agrees with `Configuration`
   - every history record is a legal configuration of its parent, and entering through it yields exactly the recorded states
 - **Generated definitions:** a seeded generator (`gen_test.go`) builds random valid definitions: nested composites and parallel states, history in regions, chains of choices with named branches, guards on the event, the context and other regions, raised events, and states declared out of document order. `Define` is its filter, and the states nothing reaches are marked `Unused`. `FuzzGenerated` runs the fuzzing invariants above over them.
-- **A golden trace** (`trace_test.go`, `testdata/trace/generated.txt`): 60 generated definitions, 30 events each, with a tenth of the commits refused. It records everything observable:
-  - the order actions ran in
+- **A golden trace** (`trace_test.go`, `testdata/trace/generated.txt`): 60 generated definitions, 30 events each, with a tenth of the commits refused, and a fifth of the starts refused before succeeding. It records what can be observed:
+  - the order actions ran in, raising included, and what each is given and sees: the event, the context, the configuration, and `Exited`
   - effects, in order
-  - each commit's snapshots, transitions, `Taken` and notes
+  - each commit's snapshots, transitions, `Taken`, notes and contexts; until the commit returns the machine is as it was, and its `After` is then the live context
+  - `Can` before each event
   - the observer's calls
   - errors and unprocessed events
   - the configuration and history after each event
+
+  Its randomness is derived by hand from PCG's output, as `math/rand/v2` fixes PCG's algorithm but not how its other methods use it, so a Go release can't rewrite the trace.
 
   It's the reference for changing how the engine works rather than what it does: making it faster must reproduce the trace exactly. Every order change made deliberately in the engine (effects before or after actions, exit order, entry order, which leaf's candidate comes first) fails it. Regenerate it with `-update` only for a change meant to change behaviour, in its own commit, saying why.
 - **A test helper,** `fsmtest.Exhaust(def, x)`, that explores the configurations reachable from `Start`, breadth first, and fires every event in each. It reports `ErrAmbiguous`, `ErrConflict` and `ErrUnhandled` cases, so a definition's guards and coverage are checked in its owner's own tests.
