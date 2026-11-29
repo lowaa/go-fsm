@@ -218,6 +218,16 @@ func (w *Work[S, E, C]) boundCleanup(ctx context.Context) (stop func() bool) {
 	return context.AfterFunc(ctx, end)
 }
 
+// cleanupOver ends the cleanup context now.
+func (w *Work[S, E, C]) cleanupOver() {
+	w.mu.Lock()
+	end := w.endCleanup
+	w.mu.Unlock()
+	if end != nil {
+		end()
+	}
+}
+
 func (w *Work[S, E, C]) enterLocked() (context.Context, bool) {
 	if w.closed || w.ctx == nil {
 		return nil, false

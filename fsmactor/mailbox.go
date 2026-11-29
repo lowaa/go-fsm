@@ -137,6 +137,12 @@ func (m *mailbox[E]) release() {
 	m.wake()
 }
 
+func (m *mailbox[E]) isClosed() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.closed
+}
+
 // close refuses every later put, and returns what was queued, for the actor
 // to answer.
 func (m *mailbox[E]) close() []*envelope[E] {

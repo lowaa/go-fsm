@@ -104,7 +104,7 @@ func (a *Actor[S, K, E, C, F]) postOwn(env *envelope[E]) {
 }
 
 // Run is the actor's loop. It returns when ctx is done (with ctx.Err()) or
-// Close is called (with nil), and the actor is closed either way. It returns
+// Stop or Close is called (with nil), and the actor is closed either way. It returns
 // an error, and closes the actor, if the machine can't be started. A Run
 // after Close starts nothing, and returns nil at once.
 func (a *Actor[S, K, E, C, F]) Run(ctx context.Context) error {
@@ -314,6 +314,9 @@ func (a *Actor[S, K, E, C, F]) Close(ctx context.Context) error {
 	case <-a.work.done:
 		return nil
 	case <-ctx.Done():
+		// ctx's Done is closed before its AfterFuncs run, so the deferred
+		// stop could beat the bound's own: end the cleanup here.
+		a.work.cleanupOver()
 		return fmt.Errorf("%w: %d goroutines still running: %w", ErrCloseTimeout, a.work.count(), ctx.Err())
 	}
 }

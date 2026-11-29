@@ -38,6 +38,9 @@ func (a *Actor[S, K, E, C, F]) envelope(ctx context.Context, ev E, opts []PostOp
 // Post: they are for Call.
 func (a *Actor[S, K, E, C, F]) Post(ctx context.Context, ev E, _ ...PostOption) error {
 	if err := ctx.Err(); err != nil {
+		if a.mailbox.isClosed() {
+			return ErrClosed
+		}
 		return err
 	}
 	return a.mailbox.put(own(ev), true)
@@ -60,7 +63,8 @@ func (a *Actor[S, K, E, C, F]) Call(ctx context.Context, build func(id CallID) E
 
 // CallAs is Call, with the reply's value as a T: a Replier's value of the
 // type asked for, or T's zero value for a reply with none, such as the
-// default reply. A value of another type is ErrReplyType, naming both
+// default reply. A reply with an error is that error, and T's zero value:
+// any value sent with it is dropped. A value of another type is ErrReplyType, naming both
 // types, rather than a panic or a silent zero. T is the one type argument
 // to give: CallAs[Plan](ctx, a, build).
 func CallAs[T any, State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.Cloner[Ctx], Effect any](
