@@ -151,12 +151,8 @@ func (r *tracer) commit(_ context.Context, c *Commit[string, ev, *gctx]) error {
 	for _, tk := range c.Taken {
 		fmt.Fprintf(r.sb, "    taken %q region=%q %q->%q branches=%q\n", tk.Name, tk.Region, tk.From, tk.To, tk.Branches)
 	}
-	if len(c.Notes) > 0 {
-		texts := make([]string, len(c.Notes))
-		for i, n := range c.Notes {
-			texts[i] = n.Text
-		}
-		fmt.Fprintf(r.sb, "    notes %q\n", texts)
+	for _, n := range c.Notes {
+		fmt.Fprintf(r.sb, "    note %q region=%q transition=%q\n", n.Text, n.Region, n.Transition)
 	}
 	return nil
 }
@@ -168,8 +164,8 @@ func (r *tracer) Microstep(e ev, transitions []string, from, to *Snapshot[string
 	fmt.Fprintf(r.sb, "  observed %s/%d %q\n", e.kind, e.n, transitions)
 }
 
-func (r *tracer) Dropped(e ev, unhandled bool, _ *Snapshot[string]) {
-	fmt.Fprintf(r.sb, "  dropped %s/%d unhandled=%v\n", e.kind, e.n, unhandled)
+func (r *tracer) Dropped(e ev, unhandled bool, in *Snapshot[string]) {
+	fmt.Fprintf(r.sb, "  dropped %s/%d unhandled=%v in %s\n", e.kind, e.n, unhandled, snapText(in))
 }
 
 // traceRun runs one generated definition through evs, writing what it sees
