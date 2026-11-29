@@ -97,3 +97,9 @@ func TestIntrospectionIsDeterministic(t *testing.T) {
 		})
 	}
 }
+
+func TestStatesAreInDocumentOrder(t *testing.T) {
+	def := define(t, kitchen())
+	assert.Equal(t, []string{"Root", "Idle", "Route", "Busy", "Step", "wait-ing", "Spare"}, def.States())
+	assert.Equal(t, []string{"Root", "P", "R1", "x1", "y1", "R2", "x2", "y2", "Out"}, define(t, regions()).States())
+}

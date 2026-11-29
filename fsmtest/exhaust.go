@@ -1,12 +1,16 @@
 package fsmtest
 
 import (
+	"cmp"
 	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"sort"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/lowaa/go-fsm"
@@ -101,6 +105,15 @@ type Exploration[State comparable, Event, Ctx any] struct {
 	// Observer, when set, is given to every machine Exhaust makes, to watch
 	// each microstep. Restoring a machine runs no microsteps.
 	Observer fsm.Observer[State, Event]
+	// Workers is how many goroutines fire events at once: 0 is
+	// runtime.GOMAXPROCS(0), and 1 explores on the calling goroutine alone.
+	// The Report is the same whatever the number. With more than one, the
+	// definition's guards and actions and the context's Clone run on several
+	// goroutines at once, each on a context of its own, so they mustn't share
+	// anything mutable; and the Observer is called one call at a time, but
+	// in no fixed order. Key, EventsFor and Invariant are always called on
+	// the calling goroutine, in exploration order.
+	Workers int
 }
 
 // Exhaust explores the configurations a definition can reach from the machine
@@ -110,14 +123,28 @@ type Exploration[State comparable, Event, Ctx any] struct {
 // and ErrUnhandled among them), and queues each new configuration, with its
 // context, that the event reaches. The order of configurations and events
 // makes the result deterministic.
+//
+// It explores a level of the search at a time: the events are fired on
+// Exploration.Workers goroutines, and their outcomes then merged in order,
+// as one goroutine exploring would, so the Report doesn't depend on how many
+// there are.
 func Exhaust[State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.Cloner[Ctx], Effect any](
 	def *fsm.Definition[State, Kind, Event, Ctx, Effect], x *Exploration[State, Event, Ctx]) *Report[State, Event] {
 	ex := &explorer[State, Kind, Event, Ctx, Effect]{
 		def: def, x: x, seen: map[string]bool{}, broken: map[string]bool{}, visited: map[State]bool{}, report: &Report[State, Event]{},
 		index: map[State]uint64{},
 	}
+	ex.numberStates()
+	ex.workers = x.Workers
+	if ex.workers <= 0 {
+		ex.workers = runtime.GOMAXPROCS(0)
+	}
 	if x.Observer != nil {
-		ex.opts = &fsm.Options[State, Event]{Observer: x.Observer}
+		obs := x.Observer
+		if ex.workers > 1 {
+			obs = &lockedObserver[State, Event]{obs: obs}
+		}
+		ex.opts = &fsm.Options[State, Event]{Observer: obs}
 	}
 	if x.NewCtx != nil || len(x.From) == 0 {
 		m := def.New(x.NewCtx(), ex.opts)
@@ -127,7 +154,7 @@ func Exhaust[State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.Cloner[Ctx
 				return ex.report
 			}
 		} else {
-			ex.enqueue(m, nil, x.Start)
+			ex.enqueue(ex.outcomeOf(m), nil, x.Start)
 		}
 	}
 	for _, s := range x.From {
@@ -137,13 +164,16 @@ func Exhaust[State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.Cloner[Ctx
 			continue
 		}
 		var none Event
-		ex.enqueue(m, nil, none)
+		ex.enqueue(ex.outcomeOf(m), nil, none)
 	}
-	for n := 0; len(ex.queue) > 0 && (x.Limit <= 0 || n < x.Limit); n++ {
-		it := ex.queue[0]
-		ex.queue = ex.queue[1:]
-		ex.visit(it)
-		ex.fireAll(it)
+	for n := 0; len(ex.queue) > 0 && (x.Limit <= 0 || n < x.Limit); {
+		level := ex.queue
+		if x.Limit > 0 {
+			level = level[:min(len(level), x.Limit-n)]
+		}
+		ex.queue = nil
+		ex.level(level)
+		n += len(level)
 	}
 	return ex.report
 }
@@ -205,33 +235,146 @@ type explorer[S, K comparable, E fsm.HasKind[K], C fsm.Cloner[C], F any] struct 
 	def  *fsm.Definition[S, K, E, C, F]
 	x    *Exploration[S, E, C]
 	opts *fsm.Options[S, E]
-	seen map[string]bool
+	// workers is how many goroutines fire events at once.
+	workers int
+	seen    map[string]bool
 	// broken holds the keys of configurations whose invariant failure was
 	// reported, so each is reported once.
 	broken  map[string]bool
 	visited map[S]bool
 	queue   []item[S, C]
 	report  *Report[S, E]
-	// index numbers each state in first-seen order, and names holds each
-	// state's text, formatted once, for the canonical order of leaves.
+	// index numbers each state by its rank in text order. It is set before
+	// the exploration begins, and only read after, by the workers too.
 	index map[S]uint64
-	names []string
 }
 
-// enqueue checks the invariant on the machine, then queues its configuration,
+// outcome is what firing one event in a configuration gave: the machine's
+// configuration, normalised, with its key, and its context; or the error.
+// view is the machine, kept only for an Invariant.
+type outcome[S comparable, C any] struct {
+	snap *fsm.Snapshot[S]
+	key  string
+	ctx  C
+	view fsm.View[S]
+	err  error
+}
+
+// outcomeOf reads what the machine reached. It runs on the workers, which
+// share the explorer's state numbering, but only read it.
+func (x *explorer[S, K, E, C, F]) outcomeOf(m *fsm.Machine[S, K, E, C, F]) outcome[S, C] {
+	n := x.normalise(m.Snapshot())
+	o := outcome[S, C]{snap: n, key: x.key(n), ctx: m.Context().Clone()}
+	if x.x.Invariant != nil {
+		o.view = m
+	}
+	return o
+}
+
+// explored is one configuration's exploration: which Reach states it has
+// active, and each event's outcome, in order.
+type explored[S comparable, E, C any] struct {
+	events   []E
+	reached  []bool
+	outcomes []outcome[S, C]
+}
+
+// level explores a level of the search: the events fired on the workers,
+// then each configuration's outcomes merged in order, which is all that
+// touches the explorer's state.
+func (x *explorer[S, K, E, C, F]) level(items []item[S, C]) {
+	work := make([]explored[S, E, C], len(items))
+	for i, it := range items {
+		work[i].events = x.x.Events
+		if x.x.EventsFor != nil {
+			work[i].events = append(slices.Clip(x.x.Events), x.x.EventsFor(it.ctx.Clone())...)
+		}
+	}
+	x.parallel(len(items), func(i int) { x.explore(items[i], &work[i]) })
+	for i, it := range items {
+		x.merge(it, &work[i])
+	}
+}
+
+// parallel calls fn for each of 0..n-1, on up to x.workers goroutines.
+func (x *explorer[S, K, E, C, F]) parallel(n int, fn func(i int)) {
+	workers := min(x.workers, n)
+	if workers <= 1 {
+		for i := range n {
+			fn(i)
+		}
+		return
+	}
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
+			for i := int(next.Add(1) - 1); i < n; i = int(next.Add(1) - 1) {
+				fn(i)
+			}
+		})
+	}
+	wg.Wait()
+}
+
+// explore fires each event in a machine restored to it. It runs on a worker,
+// so it touches nothing of the explorer's but what it was given.
+func (x *explorer[S, K, E, C, F]) explore(it item[S, C], w *explored[S, E, C]) {
+	if len(x.x.Reach) > 0 {
+		if m, err := x.def.Restore(it.ctx.Clone(), it.snap, x.opts); err == nil {
+			w.reached = make([]bool, len(x.x.Reach))
+			for j, s := range x.x.Reach {
+				w.reached[j] = m.Is(s)
+			}
+		}
+	}
+	w.outcomes = make([]outcome[S, C], len(w.events))
+	for j, ev := range w.events {
+		m, err := x.def.Restore(it.ctx.Clone(), it.snap, x.opts)
+		if err == nil {
+			_, err = m.Fire(context.Background(), ev)
+		}
+		if err != nil {
+			w.outcomes[j].err = err
+			continue
+		}
+		w.outcomes[j] = x.outcomeOf(m)
+	}
+}
+
+// merge records a configuration's exploration, as one goroutine would have
+// as it went.
+func (x *explorer[S, K, E, C, F]) merge(it item[S, C], w *explored[S, E, C]) {
+	for _, s := range it.snap.Leaves {
+		x.mark(s)
+	}
+	for j, on := range w.reached {
+		if on {
+			x.mark(x.x.Reach[j])
+		}
+	}
+	for j, ev := range w.events {
+		o := w.outcomes[j]
+		if o.err != nil {
+			x.report.Problems = append(x.report.Problems, Problem[S, E]{Snapshot: it.snap, Event: ev, Err: o.err})
+			continue
+		}
+		x.enqueue(o, it.snap, ev)
+	}
+}
+
+// enqueue checks the invariant on an outcome, then queues its configuration,
 // unless its key was seen. from is the configuration ev was fired in, or nil
 // for Start and the seeds.
-func (x *explorer[S, K, E, C, F]) enqueue(m *fsm.Machine[S, K, E, C, F], from *fsm.Snapshot[S], ev E) {
-	n := x.normalise(m.Snapshot())
-	ctx := m.Context().Clone()
-	k := x.key(n)
+func (x *explorer[S, K, E, C, F]) enqueue(o outcome[S, C], from *fsm.Snapshot[S], ev E) {
+	n, k := o.snap, o.key
 	if x.x.Key != nil {
 		// The structured part of the key is self-delimiting, so appending the
 		// context's key cannot collide with another configuration's.
-		k += x.x.Key(ctx)
+		k += x.x.Key(o.ctx)
 	}
 	if x.x.Invariant != nil && !x.broken[k] {
-		if err := x.x.Invariant(m, ctx); err != nil {
+		if err := x.x.Invariant(o.view, o.ctx); err != nil {
 			x.broken[k] = true
 			if from == nil {
 				from = n
@@ -243,7 +386,7 @@ func (x *explorer[S, K, E, C, F]) enqueue(m *fsm.Machine[S, K, E, C, F], from *f
 	}
 	if !x.seen[k] {
 		x.seen[k] = true
-		x.queue = append(x.queue, item[S, C]{snap: n, ctx: ctx})
+		x.queue = append(x.queue, item[S, C]{snap: n, ctx: o.ctx})
 	}
 }
 
@@ -254,71 +397,48 @@ func (x *explorer[S, K, E, C, F]) mark(s S) {
 	}
 }
 
-func (x *explorer[S, K, E, C, F]) visit(it item[S, C]) {
-	for _, s := range it.snap.Leaves {
-		x.mark(s)
-	}
-	if len(x.x.Reach) == 0 {
-		return // the leaves are all a Report needs
-	}
-	m, err := x.def.Restore(it.ctx.Clone(), it.snap, x.opts)
-	if err != nil {
-		return
-	}
-	for _, s := range x.x.Reach {
-		if m.Is(s) {
-			x.mark(s)
-		}
-	}
+// lockedObserver lets the workers share an Observer, one call at a time.
+type lockedObserver[S comparable, E any] struct {
+	mu  sync.Mutex
+	obs fsm.Observer[S, E]
 }
 
-func (x *explorer[S, K, E, C, F]) fireAll(it item[S, C]) {
-	events := x.x.Events
-	if x.x.EventsFor != nil {
-		events = append(slices.Clip(events), x.x.EventsFor(it.ctx.Clone())...)
-	}
-	for _, ev := range events {
-		m, err := x.def.Restore(it.ctx.Clone(), it.snap, x.opts)
-		if err == nil {
-			_, err = m.Fire(context.Background(), ev)
-		}
-		if err != nil {
-			x.report.Problems = append(x.report.Problems, Problem[S, E]{Snapshot: it.snap, Event: ev, Err: err})
-			continue
-		}
-		x.enqueue(m, it.snap, ev)
-	}
+func (l *lockedObserver[S, E]) Microstep(ev E, transitions []string, from, to *fsm.Snapshot[S]) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.obs.Microstep(ev, transitions, from, to)
 }
 
-// id numbers a state the first time it is seen.
-func (x *explorer[S, K, E, C, F]) id(s S) uint64 {
-	i, ok := x.index[s]
-	if !ok {
-		i = uint64(len(x.names))
-		x.index[s] = i
-		x.names = append(x.names, fmt.Sprint(s))
+func (l *lockedObserver[S, E]) Dropped(ev E, unhandled bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.obs.Dropped(ev, unhandled)
+}
+
+// numberStates gives each state its rank in text order, once, so sorting by
+// it puts a report in the order printing the states would, and the workers
+// can normalise and key configurations without changing anything shared.
+func (x *explorer[S, K, E, C, F]) numberStates() {
+	type named struct {
+		s    S
+		name string
 	}
-	return i
+	all := x.def.States()
+	ns := make([]named, len(all))
+	for i, s := range all {
+		ns[i] = named{s, fmt.Sprint(s)}
+	}
+	sort.SliceStable(ns, func(a, b int) bool { return ns[a].name < ns[b].name })
+	for i, n := range ns {
+		x.index[n.s] = uint64(i)
+	}
 }
 
 // sortIDs copies ids in text order, so the order of a report does not depend
-// on the order states were first seen in.
+// on the order the states were declared in.
 func (x *explorer[S, K, E, C, F]) sortIDs(ids []S) []S {
-	type entry struct {
-		s S
-		i uint64
-	}
-	es := make([]entry, len(ids))
-	for j, s := range ids {
-		es[j] = entry{s, x.id(s)}
-	}
-	sort.Slice(es, func(a, b int) bool {
-		return x.names[es[a].i] < x.names[es[b].i]
-	})
-	out := make([]S, len(ids))
-	for j, e := range es {
-		out[j] = e.s
-	}
+	out := slices.Clone(ids)
+	slices.SortFunc(out, func(a, b S) int { return cmp.Compare(x.index[a], x.index[b]) })
 	return out
 }
 
@@ -342,7 +462,7 @@ func (x *explorer[S, K, E, C, F]) key(n *fsm.Snapshot[S]) string {
 	parents := make([]uint64, 0, len(n.History))
 	byIndex := make(map[uint64]S, len(n.History))
 	for p := range n.History {
-		i := x.id(p)
+		i := x.index[p]
 		parents = append(parents, i)
 		byIndex[i] = p
 	}

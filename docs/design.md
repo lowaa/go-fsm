@@ -432,6 +432,7 @@ Exclusive guards can't be checked statically. `ErrAmbiguous` catches them when t
 - **`Configuration`, `Is` and `Can`:** for callers and tests.
 - **Names.** Every guard and action has a `Name`, which `Define` requires, because Go has no usable name for a closure: one made by a helper such as `on` reports itself as `on[...].func1`. The diagram, the listing and the observer all show the names. An effect is shown by its type.
 - **`def.Mermaid()`:** draws the definition as a state diagram, with regions as parallel blocks, guards as edge labels, and choice branches numbered in order. It leaves `Ignore` transitions out, as self-loops that say nothing happens: in slop-bot's agent machine they were over half the edges. `Mermaid(fsm.ShowIgnores())` draws them. `Describe()` always lists them. slop-bot's docs can embed the agent machine and regenerate it, with a golden test so the diagram can't drift from the code.
+- **`def.States()`:** every state's ID in document order, pseudo-states included, for an owner's own tables and checks.
 - **`def.Describe()`:** a text listing of the definition: the state tree, indented, with each state's transitions under it. It's the reading view of the hierarchy for anyone without a diagram renderer, agents included, and it gets a golden test too.
 - **An `Observer`** (`Options.Observer`): called with each microstep that committed, after the commit (its event, the names of its transitions, and the snapshots before and after). An aborted microstep is reported by `Fire`'s error instead. and with each ignored or unhandled event. The caller supplies the logger, as the repo's rule is to inject loggers. go-fsm doesn't log.
 
@@ -503,6 +504,7 @@ These are sentinel errors, for checking with `errors.Is`. They wrap details: the
   - **`x.From`** adds seeds, each a snapshot and a context restored as a starting point, for states that are costly to reach by events, such as those a recorded run passed through. With no `x.NewCtx`, only the seeds are explored.
   - **`x.Invariant`** is checked on every machine the exploration reaches, the seeds' and Start's included, and a failure is a problem wrapping `fsmtest.ErrInvariant`, with the configuration that broke it in `Reached`. Each broken configuration is reported once, by the first event found to reach it. It's the rule a definition must keep in every state, such as "a lease is held only while attached", checked across every path to it.
   - **`x.Observer`** is given to every machine the exploration makes, to watch each microstep.
+  - **`x.Workers`** fires events on that many goroutines, by default one per CPU. The search goes a level at a time: each level's events are fired in parallel, then their outcomes are merged in the order one goroutine would have found them, so the report is the same for any number of workers. The definition's guards and actions and the context's `Clone` then run concurrently, each on its own context, which they already must not share. The `Observer` is called one call at a time, in no fixed order. `Key`, `EventsFor` and `Invariant` run in the merge, on the calling goroutine.
 - **A clone check,** `fsmtest.AssertDeepClone(t, c, opts...)`. It walks a context and its `Clone()` together, by reflection, naming the field for any failure. It fails when:
   - **the two aren't deeply equal.** A `Clone` that drops a field would otherwise pass, and the commit would save, and make live, a context missing it.
   - **they share a pointer, slice or map.** A shallow `Clone` would let an aborted microstep's actions reach the live context, and nothing else would catch it.
@@ -638,3 +640,7 @@ From slop-bot's first real definition (35 states, 222 transitions), 2026-11-29, 
 25. **`Mermaid()` leaves ignores out by default;** `ShowIgnores()` draws them.
 26. **`fsmtest.Exhaust` explores from seeds** restored from snapshots, checks invariants after every event, and passes an observer to its machines. It keys configurations by state index, not by printing them.
 27. **`fsmactor`'s `AfterEvent` gets a `Handled`:** the event and its error beside the view, the context and the `Work`, so the owner can log refused moves.
+
+From the user, 2026-11-29, for v0.4.0:
+
+28. **`fsmtest.Exhaust` explores in parallel,** on `Exploration.Workers` goroutines (one per CPU by default), with a report that doesn't depend on the number. It numbers states once, from `Definition.States()`, so the workers can key configurations without sharing anything they change.
