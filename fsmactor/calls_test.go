@@ -219,6 +219,8 @@ func TestDeferralAfterClose(t *testing.T) {
 			assert.ErrorIs(t, r.a.Close(ctx), ErrCloseTimeout, "Close from the actor can't wait for it")
 		}
 	}
-	_, err := r.a.Call(context.Background(), callOf(kBegin, "close"))
+	ctx, cancel := context.WithTimeout(context.Background(), failAfter)
+	defer cancel()
+	_, err := r.a.Call(ctx, callOf(kBegin, "close"))
 	require.ErrorIs(t, err, ErrDropped)
 }
