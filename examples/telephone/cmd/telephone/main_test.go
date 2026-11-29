@@ -86,3 +86,14 @@ func TestReadErrorEndsTheSession(t *testing.T) {
 	err := run(failingReader{}, &bytes.Buffer{})
 	assert.ErrorIs(t, err, errRead)
 }
+
+func TestOverlongLineIsExplained(t *testing.T) {
+	var out bytes.Buffer
+	err := run(strings.NewReader("lift\n"+strings.Repeat("x", maxLine+1)+"\n"), &out)
+	require.ErrorIs(t, err, errLineTooLong)
+	assert.ErrorContains(t, err, "reading commands")
+	assert.Contains(t, out.String(), "dial tone", "the lines before it were played")
+
+	// A line at the bound is fine.
+	assert.NoError(t, run(strings.NewReader(strings.Repeat("x", maxLine-1)+"\n"), &bytes.Buffer{}))
+}

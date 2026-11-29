@@ -25,10 +25,19 @@ func TestEveryEventIsHandledEverywhere(t *testing.T) {
 	require.NoError(t, err)
 	fsmtest.AssertExhaustive(t, def, &fsmtest.Exploration[State, Event, *Ctx]{
 		NewCtx: func() *Ctx { return &Ctx{} },
-		Start:  OnHook{},
+		// The digits dialled so far are in the context, and decide where
+		// the number goes, so they're part of what makes two configurations
+		// different. Two keys keep it small: 5 starts a number the phone
+		// routes, 1 one it sends to the recording.
+		Key:   func(c *Ctx) string { return string(c.Digits) + "|" + c.Caller },
+		Start: OnHook{},
 		Events: []Event{
-			OffHook{}, OnHook{}, Digit{D: '5'}, Incoming{From: "alice"}, CallerGone{},
+			OffHook{}, OnHook{}, Digit{D: '5'}, Digit{D: '1'}, Incoming{From: "alice"}, CallerGone{},
 			Routed{}, Busy{}, NoSuchNumber{}, Answered{}, RemoteHangUp{}, Timeout{},
+		},
+		Reach: []State{
+			Idle, Ringing, DialTone, Dialing, Connecting, RingBack, Talking,
+			BusyTone, Recording, Disconnected, Warble,
 		},
 	})
 }

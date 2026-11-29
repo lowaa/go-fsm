@@ -3,7 +3,9 @@ package telephone
 import (
 	"context"
 	"testing"
+	"time"
 
+	"github.com/lowaa/go-fsm"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -143,13 +145,14 @@ func TestFullCallEffectsInOrder(t *testing.T) {
 	}{
 		{OffHook{}, []Effect{Tone{Kind: ToneDial}, StartTimer{After: DialTimeout}}},
 		{Digit{D: '5'}, []Effect{silence, StopTimer{}, StartTimer{After: DialTimeout}}},
-		{Digit{D: '5'}, nil},
-		{Digit{D: '5'}, nil},
-		{Digit{D: '1'}, nil},
-		{Digit{D: '2'}, nil},
-		{Digit{D: '3'}, nil},
-		// The exit actions run before the transition's own, so the timer is
-		// stopped before the number goes out.
+		// Each digit restarts the dial timer.
+		{Digit{D: '5'}, []Effect{StopTimer{}, StartTimer{After: DialTimeout}}},
+		{Digit{D: '5'}, []Effect{StopTimer{}, StartTimer{After: DialTimeout}}},
+		{Digit{D: '1'}, []Effect{StopTimer{}, StartTimer{After: DialTimeout}}},
+		{Digit{D: '2'}, []Effect{StopTimer{}, StartTimer{After: DialTimeout}}},
+		{Digit{D: '3'}, []Effect{StopTimer{}, StartTimer{After: DialTimeout}}},
+		// The exit actions run before the number goes out, which is an entry
+		// action of Connecting, so the timer is stopped first.
 		{Digit{D: '4'}, []Effect{StopTimer{}, Route{Number: "5551234"}}},
 		{Routed{}, []Effect{Tone{Kind: ToneRingBack}}},
 		{Answered{}, []Effect{silence, Connect{}}},
@@ -199,4 +202,67 @@ func TestStringers(t *testing.T) {
 	assert.Equal(t, "State(99)", State(99).String())
 	assert.Equal(t, "Digit", KindDigit.String())
 	assert.Equal(t, "busy", ToneBusy.String())
+}
+
+// timerOwner is what a real owner does with the dial timer's effects, on
+// virtual time: it keeps one deadline, and delivers Timeout when it is due.
+type timerOwner struct {
+	t        *testing.T
+	p        *Phone
+	now      time.Duration
+	deadline *time.Duration
+}
+
+func (o *timerOwner) handle(ev Event) {
+	o.t.Helper()
+	effects, err := o.p.Handle(context.Background(), ev)
+	require.NoError(o.t, err)
+	for _, e := range effects {
+		switch e := e.(type) {
+		case StartTimer:
+			d := o.now + e.After
+			o.deadline = &d
+		case StopTimer:
+			o.deadline = nil
+		}
+	}
+}
+
+// advance moves time on, delivering Timeout if the timer falls due.
+func (o *timerOwner) advance(d time.Duration) {
+	o.t.Helper()
+	o.now += d
+	if o.deadline != nil && *o.deadline <= o.now {
+		o.deadline = nil
+		o.handle(Timeout{})
+	}
+}
+
+func TestDialTimerRestartsWithEachDigit(t *testing.T) {
+	o := &timerOwner{t: t, p: newPhone(t)}
+	o.handle(OffHook{})
+	o.advance(DialTimeout - time.Second)
+
+	// Each pause is shorter than the timeout, but six of them are longer.
+	for _, d := range digits("555123") {
+		o.handle(d)
+		o.advance(DialTimeout - time.Second)
+		require.Equal(t, Dialing, o.p.State(), "after %q", o.p.Dialled())
+	}
+	assert.Greater(t, o.now, DialTimeout)
+
+	o.advance(time.Second)
+	assert.Equal(t, Warble, o.p.State(), "a pause of DialTimeout warbles")
+}
+
+type unknownEvent struct{}
+
+func (unknownEvent) Kind() Kind { return Kind(99) }
+
+func TestHandleReportsAnUnhandledEvent(t *testing.T) {
+	p := newPhone(t)
+	effects, err := p.Handle(context.Background(), unknownEvent{})
+	require.ErrorIs(t, err, fsm.ErrUnhandled)
+	assert.Empty(t, effects)
+	assert.Equal(t, Idle, p.State())
 }

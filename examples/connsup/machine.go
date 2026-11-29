@@ -64,7 +64,7 @@ func newSpec() *spec {
 			{
 				ID: Connecting, Parent: Running,
 				Entry: []actionT{notify(Connecting), dial, startTimer(TimerConnect, connectTimeout)},
-				Exit:  []actionT{stopTimer(TimerConnect)},
+				Exit:  []actionT{stopTimer(TimerConnect), cancelDial},
 			},
 			{ID: Retry, Parent: Running, Type: fsm.Choice, Branches: []branchSpec{
 				// A choice is a junction: its guards see the context as it
@@ -92,7 +92,7 @@ func newSpec() *spec {
 			{
 				ID: Pinging, Parent: Connected,
 				Entry: []actionT{ping, startTimer(TimerPingTimeout, pingTimeout)},
-				Exit:  []actionT{stopTimer(TimerPingTimeout)},
+				Exit:  []actionT{stopTimer(TimerPingTimeout), cancelPing},
 			},
 			{ID: GaveUp, Parent: Running, Entry: []actionT{notify(GaveUp)}},
 		},
@@ -238,6 +238,14 @@ var (
 	ping = action("ping", func(c *Context, _ Event, o out) {
 		c.Seq++
 		o.Emit(Ping{Seq: c.Seq, Attempt: c.Attempt})
+	})
+	// The attempt and ping counters only change on entry, so on exit they
+	// still name the work this state asked for.
+	cancelDial = action("cancel the dial", func(c *Context, _ Event, o out) {
+		o.Emit(CancelDial{Attempt: c.Attempt})
+	})
+	cancelPing = action("cancel the ping", func(c *Context, _ Event, o out) {
+		o.Emit(CancelPing{Seq: c.Seq})
 	})
 	closeConn = action("close connection", func(c *Context, _ Event, o out) {
 		o.Emit(CloseConn{Attempt: c.Attempt, Reason: "leaving connected"})

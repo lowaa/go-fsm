@@ -136,6 +136,16 @@ type CloseConn struct {
 	Reason  string
 }
 
+// CancelDial asks for the context of dial Attempt to be cancelled. The machine
+// asks when it leaves Connecting, so a dial that outlives its attempt (a
+// timeout, a Stop) doesn't run on until the owner shuts down. A dial that
+// already succeeded keeps its connection: cancelling only ends work in flight.
+type CancelDial struct{ Attempt int }
+
+// CancelPing asks for the context of ping Seq to be cancelled, as CancelDial
+// does for a dial, when the machine leaves Pinging.
+type CancelPing struct{ Seq int }
+
 // StartTimer asks for a Timeout{Name, Gen} after After.
 type StartTimer struct {
 	Name  TimerName
@@ -151,6 +161,8 @@ type Notify struct{ Status Status }
 
 func (Dial) effect()       {}
 func (Ping) effect()       {}
+func (CancelDial) effect() {}
+func (CancelPing) effect() {}
 func (CloseConn) effect()  {}
 func (StartTimer) effect() {}
 func (StopTimer) effect()  {}

@@ -29,6 +29,7 @@ type fakeTimer struct {
 	seq     int
 	f       func()
 	pending bool
+	onStop  func() // called by Stop, if set
 }
 
 func (c *fakeClock) AfterFunc(d time.Duration, f func()) Timer {
@@ -42,9 +43,12 @@ func (c *fakeClock) AfterFunc(d time.Duration, f func()) Timer {
 
 func (t *fakeTimer) Stop() bool {
 	t.c.mu.Lock()
-	defer t.c.mu.Unlock()
 	was := t.pending
 	t.pending = false
+	t.c.mu.Unlock()
+	if t.onStop != nil {
+		t.onStop()
+	}
 	return was
 }
 
@@ -102,15 +106,27 @@ func (c *fakeClock) Last() *fakeTimer {
 }
 
 // fakeDialer hands each Dial to the test, which decides when it completes and
-// how.
+// how. A Dial ends when its context is done, as the Dialer contract asks,
+// unless the test made the dialer stubborn.
 type fakeDialer struct {
 	calls    chan *dialCall
 	inflight atomic.Int32
+
+	// stubborn makes Dial ignore its context until the test answers it, to
+	// stage an answer that arrives after the attempt was cancelled. release
+	// ends the stubborn ones when the test is over.
+	stubborn atomic.Bool
+	release  chan struct{}
+	once     sync.Once
 }
 
 type dialCall struct {
 	addr  string
+	ctx   context.Context
 	reply chan dialReply
+	// returned is closed once Dial has returned and no longer counts as in
+	// flight.
+	returned chan struct{}
 }
 
 type dialReply struct {
@@ -118,21 +134,32 @@ type dialReply struct {
 	err  error
 }
 
-func newFakeDialer() *fakeDialer { return &fakeDialer{calls: make(chan *dialCall)} }
+func newFakeDialer() *fakeDialer {
+	return &fakeDialer{calls: make(chan *dialCall), release: make(chan struct{})}
+}
+
+func (d *fakeDialer) releaseAll() { d.once.Do(func() { close(d.release) }) }
 
 func (d *fakeDialer) Dial(ctx context.Context, addr string) (Conn, error) {
+	call := &dialCall{addr: addr, ctx: ctx, reply: make(chan dialReply, 1), returned: make(chan struct{})}
 	d.inflight.Add(1)
-	defer d.inflight.Add(-1)
-	call := &dialCall{addr: addr, reply: make(chan dialReply, 1)}
+	defer func() {
+		d.inflight.Add(-1)
+		close(call.returned)
+	}()
+	done := ctx.Done()
+	if d.stubborn.Load() {
+		done = d.release
+	}
 	select {
 	case d.calls <- call:
-	case <-ctx.Done():
+	case <-done:
 		return nil, ctx.Err()
 	}
 	select {
 	case r := <-call.reply:
 		return r.conn, r.err
-	case <-ctx.Done():
+	case <-done:
 		return nil, ctx.Err()
 	}
 }
@@ -145,25 +172,45 @@ type fakeConn struct {
 	pings    chan *pingCall
 	closes   atomic.Int32
 	inflight atomic.Int32
+
+	// stubborn and release are as for fakeDialer.
+	stubborn atomic.Bool
+	release  chan struct{}
+	once     sync.Once
 }
 
-type pingCall struct{ reply chan error }
+type pingCall struct {
+	ctx      context.Context
+	reply    chan error
+	returned chan struct{}
+}
 
-func newFakeConn() *fakeConn { return &fakeConn{pings: make(chan *pingCall)} }
+func newFakeConn() *fakeConn {
+	return &fakeConn{pings: make(chan *pingCall), release: make(chan struct{})}
+}
+
+func (c *fakeConn) releaseAll() { c.once.Do(func() { close(c.release) }) }
 
 func (c *fakeConn) Ping(ctx context.Context) error {
+	call := &pingCall{ctx: ctx, reply: make(chan error, 1), returned: make(chan struct{})}
 	c.inflight.Add(1)
-	defer c.inflight.Add(-1)
-	call := &pingCall{reply: make(chan error, 1)}
+	defer func() {
+		c.inflight.Add(-1)
+		close(call.returned)
+	}()
+	done := ctx.Done()
+	if c.stubborn.Load() {
+		done = c.release
+	}
 	select {
 	case c.pings <- call:
-	case <-ctx.Done():
+	case <-done:
 		return ctx.Err()
 	}
 	select {
 	case err := <-call.reply:
 		return err
-	case <-ctx.Done():
+	case <-done:
 		return ctx.Err()
 	}
 }
@@ -253,6 +300,7 @@ func newRig(t *testing.T, withStore bool) *rig {
 	r.cancel = cancel
 	go func() { r.done <- r.sup.Run(ctx) }()
 	t.Cleanup(func() {
+		r.dialer.releaseAll()
 		cancel()
 		r.sup.Close()
 	})

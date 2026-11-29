@@ -33,8 +33,8 @@ var Definition = sync.OnceValues(func() (*definition, error) {
 
 // Moore actions (entry and exit) carry the tones: whatever is playing is a
 // property of the state the phone is in, however it got there. Mealy actions
-// (on a transition) carry what is particular to the move, such as routing the
-// number just dialled.
+// (on a transition) carry what is particular to the move, such as appending
+// the digit just dialled.
 func states() []stateSpec {
 	return []stateSpec{
 		{ID: Line, Type: fsm.Composite, Initial: Idle},
@@ -49,7 +49,10 @@ func states() []stateSpec {
 			{When: numberIsValid, To: Connecting},
 			{To: Recording},
 		}},
-		{ID: Connecting, Parent: Handset},
+		// Routing is what entering Connecting means, so it is a Moore action,
+		// however the state is reached. Entry actions run after the
+		// transition's, so the context already holds the whole number.
+		{ID: Connecting, Parent: Handset, Entry: []action{route}},
 		{ID: RingBack, Parent: Handset, Entry: []action{tone(ToneRingBack)}, Exit: []action{tone(ToneSilence)}},
 		// The voice path is open exactly while Talking is active, so it is
 		// closed whichever way the call ends: hang up, or the far end going.
@@ -113,9 +116,10 @@ func dialling() []transition {
 		{From: DialTone, On: KindDigit, Else: true, Type: fsm.Ignore},
 		{From: DialTone, On: KindTimeout, To: Warble},
 
-		{From: Dialing, On: KindDigit, When: completesNumber, To: Dispatch,
-			Do: []action{appendDigit, routeIfValid}},
-		{From: Dialing, On: KindDigit, When: addsDigit, Type: fsm.Internal, Do: []action{appendDigit}},
+		{From: Dialing, On: KindDigit, When: completesNumber, To: Dispatch, Do: []action{appendDigit}},
+		// DialTimeout is how long the phone waits for the next key, so each
+		// digit restarts the timer: Reenter runs Dialing's exit and entry.
+		{From: Dialing, On: KindDigit, When: addsDigit, Type: fsm.Reenter, Do: []action{appendDigit}},
 		{From: Dialing, On: KindDigit, Else: true, Type: fsm.Ignore},
 		{From: Dialing, On: KindTimeout, To: Warble},
 	}
@@ -222,11 +226,9 @@ var appendDigit = action{Name: "append the digit", Fn: func(_ context.Context, c
 	}
 }}
 
-// routeIfValid runs after appendDigit, so the context holds the whole
-// number. Its condition is validNumber, as the choice's is, so a call
-// reaches Connecting exactly when a Route has been asked for.
-var routeIfValid = action{Name: "route the number", Fn: func(_ context.Context, c *Ctx, _ Event, o out) {
-	if validNumber(c.Digits) {
-		o.Emit(Route{Number: string(c.Digits)})
-	}
+// route runs on entering Connecting, after the transition's actions, so the
+// context holds the whole number. Only a valid number gets past the Dispatch
+// choice, so the number needs no second check here.
+var route = action{Name: "route the number", Fn: func(_ context.Context, c *Ctx, _ Event, o out) {
+	o.Emit(Route{Number: string(c.Digits)})
 }}

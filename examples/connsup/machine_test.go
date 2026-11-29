@@ -2,6 +2,7 @@ package connsup
 
 import (
 	"context"
+	"strconv"
 	"testing"
 	"time"
 
@@ -54,20 +55,20 @@ func TestMachineScenarios(t *testing.T) {
 		{"connect, heartbeat, ping, stop", []move{
 			{Start{}, Connecting, dial1},
 			{Dialled{1}, Healthy, []Effect{
-				StopTimer{TimerConnect}, Notify{Status{Phase: PhaseConnected}},
+				StopTimer{TimerConnect}, CancelDial{1}, Notify{Status{Phase: PhaseConnected}},
 				StartTimer{TimerHeartbeat, 10 * time.Second, 2}}},
 			{Timeout{TimerHeartbeat, 2}, Pinging, []Effect{
 				StopTimer{TimerHeartbeat}, Ping{Seq: 1, Attempt: 1},
 				StartTimer{TimerPingTimeout, 3 * time.Second, 3}}},
 			{Pinged{1}, Healthy, []Effect{
-				StopTimer{TimerPingTimeout}, StartTimer{TimerHeartbeat, 10 * time.Second, 4}}},
+				StopTimer{TimerPingTimeout}, CancelPing{1}, StartTimer{TimerHeartbeat, 10 * time.Second, 4}}},
 			{Stop{}, Stopped, []Effect{
 				StopTimer{TimerHeartbeat}, CloseConn{1, "leaving connected"}, Notify{Status{Phase: PhaseStopped}}}},
 		}},
 		{"a failed dial waits, then dials again", []move{
 			{Start{}, Connecting, dial1},
 			{DialFailed{1, errBoom}, Waiting, []Effect{
-				StopTimer{TimerConnect}, Notify{Status{PhaseWaiting, 1}},
+				StopTimer{TimerConnect}, CancelDial{1}, Notify{Status{PhaseWaiting, 1}},
 				StartTimer{TimerBackoff, time.Second, 2}}},
 			{Timeout{TimerBackoff, 2}, Connecting, []Effect{
 				StopTimer{TimerBackoff}, Notify{Status{PhaseConnecting, 1}}, Dial{2},
@@ -76,13 +77,13 @@ func TestMachineScenarios(t *testing.T) {
 		{"the last attempt gives up, and Start tries again", []move{
 			{Start{}, Connecting, dial1},
 			{Timeout{TimerConnect, 1}, Waiting, []Effect{
-				StopTimer{TimerConnect}, Notify{Status{PhaseWaiting, 1}},
+				StopTimer{TimerConnect}, CancelDial{1}, Notify{Status{PhaseWaiting, 1}},
 				StartTimer{TimerBackoff, time.Second, 2}}},
 			{Timeout{TimerBackoff, 2}, Connecting, []Effect{
 				StopTimer{TimerBackoff}, Notify{Status{PhaseConnecting, 1}}, Dial{2},
 				StartTimer{TimerConnect, 5 * time.Second, 3}}},
 			{DialFailed{2, errBoom}, GaveUp, []Effect{
-				StopTimer{TimerConnect}, Notify{Status{PhaseGaveUp, 2}}}},
+				StopTimer{TimerConnect}, CancelDial{2}, Notify{Status{PhaseGaveUp, 2}}}},
 			{Start{}, Connecting, []Effect{
 				Notify{Status{PhaseConnecting, 0}}, Dial{3},
 				StartTimer{TimerConnect, 5 * time.Second, 4}}},
@@ -90,13 +91,13 @@ func TestMachineScenarios(t *testing.T) {
 		{"a ping failure closes the connection and retries", []move{
 			{Start{}, Connecting, dial1},
 			{Dialled{1}, Healthy, []Effect{
-				StopTimer{TimerConnect}, Notify{Status{Phase: PhaseConnected}},
+				StopTimer{TimerConnect}, CancelDial{1}, Notify{Status{Phase: PhaseConnected}},
 				StartTimer{TimerHeartbeat, 10 * time.Second, 2}}},
 			{Timeout{TimerHeartbeat, 2}, Pinging, []Effect{
 				StopTimer{TimerHeartbeat}, Ping{Seq: 1, Attempt: 1},
 				StartTimer{TimerPingTimeout, 3 * time.Second, 3}}},
 			{PingFailed{1, errBoom}, Waiting, []Effect{
-				StopTimer{TimerPingTimeout}, CloseConn{1, "leaving connected"}, Notify{Status{PhaseWaiting, 1}},
+				StopTimer{TimerPingTimeout}, CancelPing{1}, CloseConn{1, "leaving connected"}, Notify{Status{PhaseWaiting, 1}},
 				StartTimer{TimerBackoff, time.Second, 4}}},
 		}},
 		{"stale outcomes change nothing, but a stale connection is closed", []move{
@@ -111,7 +112,7 @@ func TestMachineScenarios(t *testing.T) {
 		}},
 		{"a connection that arrives after Stop is closed", []move{
 			{Start{}, Connecting, dial1},
-			{Stop{}, Stopped, []Effect{StopTimer{TimerConnect}, Notify{Status{Phase: PhaseStopped}}}},
+			{Stop{}, Stopped, []Effect{StopTimer{TimerConnect}, CancelDial{1}, Notify{Status{Phase: PhaseStopped}}}},
 			{Dialled{1}, Stopped, []Effect{CloseConn{1, "stale"}}},
 			{Timeout{TimerConnect, 1}, Stopped, nil},
 			{Stop{}, Stopped, nil},
@@ -194,28 +195,36 @@ func TestContextCloneIsDeep(t *testing.T) {
 
 func TestEveryEventIsHandledInEveryConfiguration(t *testing.T) {
 	// Every kind is fired in both its current and its stale form, in every
-	// reachable configuration. No problem is allowed: an event that a state
+	// configuration reached. No problem is allowed: an event that a state
 	// has no use for is declared Ignore, so a missing handler can't hide in
 	// an allow list. (fsmtest.IsUnhandled would be the allow func.)
-	events := []Event{Start{}, Stop{}}
-	for _, n := range []int{1, 2} {
-		events = append(events, Dialled{n}, DialFailed{n, errBoom}, Pinged{n}, PingFailed{n, errBoom})
-		for _, name := range []TimerName{TimerConnect, TimerBackoff, TimerHeartbeat, TimerPingTimeout} {
-			events = append(events, Timeout{name, n})
-		}
-	}
+	//
+	// Outcomes and timeouts are current only when their attempt, sequence
+	// number or generation matches the context, so they're derived from it.
+	// The failure count decides between retrying and giving up, so it's part
+	// of the key; the attempt and generations only ever grow, so they aren't.
 	fsmtest.AssertExhaustive(t, NewDefinition(), &fsmtest.Exploration[State, Event, *Context]{
-		NewCtx: func() *Context {
-			c := NewContext(testPolicy)
-			c.Attempt, c.Seq, c.NextGen = 1, 1, 1
-			for _, name := range []TimerName{TimerConnect, TimerBackoff, TimerHeartbeat, TimerPingTimeout} {
-				c.Gens[name] = 1
-			}
-			return c
-		},
-		Start:  Start{},
-		Events: events,
+		NewCtx:    func() *Context { return NewContext(testPolicy) },
+		Key:       func(c *Context) string { return strconv.Itoa(c.Failures) },
+		Start:     Start{},
+		Events:    []Event{Start{}, Stop{}},
+		EventsFor: currentAndStale,
+		Reach:     []State{Stopped, Connecting, Waiting, Healthy, Pinging, GaveUp},
 	})
+}
+
+func currentAndStale(c *Context) []Event {
+	var events []Event
+	for _, a := range []int{c.Attempt, c.Attempt - 1} {
+		events = append(events, Dialled{a}, DialFailed{a, errBoom})
+	}
+	for _, n := range []int{c.Seq, c.Seq - 1} {
+		events = append(events, Pinged{n}, PingFailed{n, errBoom})
+	}
+	for _, name := range []TimerName{TimerConnect, TimerBackoff, TimerHeartbeat, TimerPingTimeout} {
+		events = append(events, Timeout{name, c.Gens[name]}, Timeout{name, c.Gens[name] - 1})
+	}
+	return events
 }
 
 func TestDefinitionDescribesTheSupervisor(t *testing.T) {

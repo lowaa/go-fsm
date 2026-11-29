@@ -7,6 +7,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -33,6 +34,12 @@ const help = `commands:
   help             this text
   quit             leave`
 
+// maxLine bounds a command line. Commands are short, so a longer line is
+// not one, and the bound keeps a runaway input from filling memory.
+const maxLine = 1 << 20
+
+var errLineTooLong = fmt.Errorf("a line is longer than %d bytes", maxLine)
+
 // run plays the line until quit or the end of input.
 func run(in io.Reader, out io.Writer) error {
 	phone, err := telephone.New(context.Background())
@@ -42,6 +49,7 @@ func run(in io.Reader, out io.Writer) error {
 	s := &session{phone: phone, out: &printer{w: out}}
 	s.out.say("%s", "the line is quiet. type help for commands.")
 	sc := bufio.NewScanner(in)
+	sc.Buffer(nil, maxLine)
 	for !s.done && sc.Scan() {
 		if err := s.command(strings.Fields(sc.Text())); err != nil {
 			return err
@@ -51,6 +59,9 @@ func run(in io.Reader, out io.Writer) error {
 		}
 	}
 	if err := sc.Err(); err != nil {
+		if errors.Is(err, bufio.ErrTooLong) {
+			err = errLineTooLong
+		}
 		return fmt.Errorf("reading commands: %w", err)
 	}
 	return s.out.err

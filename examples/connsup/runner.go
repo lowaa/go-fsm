@@ -29,6 +29,10 @@ type runner struct {
 	wg    sync.WaitGroup // the dial and ping goroutines
 	mu    sync.Mutex
 	conns map[int]Conn
+	// dials and pings are the cancel functions of the work in flight, by
+	// attempt and sequence number.
+	dials map[int]context.CancelFunc
+	pings map[int]context.CancelFunc
 }
 
 func newRunner(cfg *Config, post func(Event), notify func(Status)) *runner {
@@ -36,6 +40,8 @@ func newRunner(cfg *Config, post func(Event), notify func(Status)) *runner {
 		addr: cfg.Addr, dialer: cfg.Dialer, log: cfg.Logger, post: post, notify: notify,
 		timers: &timers{clock: cfg.Clock, byKey: map[string]Timer{}},
 		conns:  map[int]Conn{},
+		dials:  map[int]context.CancelFunc{},
+		pings:  map[int]context.CancelFunc{},
 	}
 }
 
@@ -48,6 +54,10 @@ func (r *runner) run(ctx context.Context, effects []Effect) {
 			r.dial(ctx, f)
 		case Ping:
 			r.ping(ctx, f)
+		case CancelDial:
+			r.cancel(r.dials, f.Attempt)
+		case CancelPing:
+			r.cancel(r.pings, f.Seq)
 		case CloseConn:
 			r.closeConn(f.Attempt)
 		case StartTimer:
@@ -60,12 +70,53 @@ func (r *runner) run(ctx context.Context, effects []Effect) {
 	}
 }
 
+// start gives the work its own context, which the machine can cancel by the
+// work's number. The context is registered before the goroutine starts, so a
+// cancel that follows in the same batch of effects always finds it.
+func (r *runner) start(ctx context.Context, inflight map[int]context.CancelFunc, n int, work func(context.Context) Event) {
+	wctx, cancel := context.WithCancel(ctx)
+	r.mu.Lock()
+	inflight[n] = cancel
+	r.mu.Unlock()
+	r.async(func() {
+		defer cancel()
+		ev := work(wctx)
+		r.mu.Lock()
+		delete(inflight, n)
+		r.mu.Unlock()
+		// A failure of work the machine itself cancelled is stale by
+		// definition, so it isn't worth an event.
+		if _, failed := ev.(failure); failed && wctx.Err() != nil {
+			return
+		}
+		r.post(ev)
+	})
+}
+
+// failure is an event that reports work that did not succeed.
+type failure interface{ failed() }
+
+func (DialFailed) failed() {}
+func (PingFailed) failed() {}
+
+func (r *runner) cancel(inflight map[int]context.CancelFunc, n int) {
+	r.mu.Lock()
+	cancel, ok := inflight[n]
+	delete(inflight, n)
+	r.mu.Unlock()
+	if ok {
+		cancel()
+	}
+}
+
 func (r *runner) dial(ctx context.Context, f Dial) {
-	r.async(func() { r.post(r.dialOutcome(ctx, f.Attempt)) })
+	r.start(ctx, r.dials, f.Attempt, func(ctx context.Context) Event { return r.dialOutcome(ctx, f.Attempt) })
 }
 
 // dialOutcome keeps the connection before the event is posted, so the
-// machine's answer to it (use it, or close it) always finds it.
+// machine's answer to it (use it, or close it) always finds it. A connection
+// that arrives after the dial was cancelled is kept and reported like any
+// other: only the machine knows it is unwanted, and it closes it.
 func (r *runner) dialOutcome(ctx context.Context, attempt int) Event {
 	conn, err := r.dialer.Dial(ctx, r.addr)
 	if err != nil {
@@ -78,7 +129,7 @@ func (r *runner) dialOutcome(ctx context.Context, attempt int) Event {
 }
 
 func (r *runner) ping(ctx context.Context, f Ping) {
-	r.async(func() { r.post(r.pingOutcome(ctx, f)) })
+	r.start(ctx, r.pings, f.Seq, func(ctx context.Context) Event { return r.pingOutcome(ctx, f) })
 }
 
 func (r *runner) pingOutcome(ctx context.Context, f Ping) Event {
@@ -155,6 +206,28 @@ type timers struct {
 	mu    sync.Mutex
 	byKey map[string]Timer
 	n     int
+
+	// closed is set by stopAll, and calls says how many callbacks are
+	// running. A Timer's Stop can lose the race against its call, so
+	// stopping alone doesn't mean the callback is over: stopAll waits for the
+	// ones that began, and the ones that begin after it run nothing.
+	closed bool
+	calls  sync.WaitGroup
+}
+
+// guard wraps a callback so that stopAll can wait for it.
+func (t *timers) guard(f func()) func() {
+	return func() {
+		t.mu.Lock()
+		if t.closed {
+			t.mu.Unlock()
+			return
+		}
+		t.calls.Add(1)
+		t.mu.Unlock()
+		defer t.calls.Done()
+		f()
+	}
 }
 
 // arm replaces any timer of that name. The old one needn't have been
@@ -165,7 +238,7 @@ func (t *timers) arm(key string, d time.Duration, f func()) {
 	if old, ok := t.byKey[key]; ok {
 		old.Stop()
 	}
-	t.byKey[key] = t.clock.AfterFunc(d, f)
+	t.byKey[key] = t.clock.AfterFunc(d, t.guard(f))
 }
 
 func (t *timers) stop(key string) {
@@ -183,19 +256,23 @@ func (t *timers) once(d time.Duration, f func()) {
 	defer t.mu.Unlock()
 	t.n++
 	key := fmt.Sprintf("once-%d", t.n)
-	t.byKey[key] = t.clock.AfterFunc(d, func() {
+	t.byKey[key] = t.clock.AfterFunc(d, t.guard(func() {
 		t.mu.Lock()
 		delete(t.byKey, key)
 		t.mu.Unlock()
 		f()
-	})
+	}))
 }
 
+// stopAll stops every timer and waits for the callbacks already running. They
+// end because the owner has made post give up before it calls this.
 func (t *timers) stopAll() {
 	t.mu.Lock()
-	defer t.mu.Unlock()
+	t.closed = true
 	for key, old := range t.byKey {
 		old.Stop()
 		delete(t.byKey, key)
 	}
+	t.mu.Unlock()
+	t.calls.Wait()
 }
