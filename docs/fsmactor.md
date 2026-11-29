@@ -326,3 +326,7 @@ From the independent review of fsmactor, 2026-11-29:
 - **Later, not now:** a backoff for `RetryPolicy`, which today waits the same `After` before every retry.
 
 From slop-bot's adoption draft, 2026-11-29: after an event, the owner had nowhere to schedule its own work. Publish got no `Work`, the commit hook can't emit, and `w.After` posts to the machine, so a "carry on, save later" rewrite after a backoff would have had to be modelled in the definition. So `Config.Publish` became `Config.AfterEvent`, which also gets the `Work`, and `w.Later` was added: an owner-side timer whose function runs on the actor's goroutine between events, and posts nothing to the machine.
+
+From the user, 2026-11-29:
+- **Owed cleanup at Close is bounded only by `Close`'s ctx.** There's one limit, set by the caller. When it runs out, `Close` returns `ErrCloseTimeout`, the owed cleanup's context is cancelled, and `Done` says when everything has returned. A separate cleanup timeout would be a second limit that could disagree with the first.
+- **`TestRandomInterleavings` keeps its sleeps.** They only vary the interleavings; every assertion waits on channels and locks, not on time. It's kept as long as it stays fast: about 1.5s, or 3s under `-race`. It's also why `fsmactor`'s coverage varies a little between runs, so its coverage baseline isn't pruned upward from one run.
