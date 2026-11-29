@@ -445,7 +445,10 @@ These are sentinel errors, for checking with `errors.Is`. They wrap details: the
   - entry and exit actions balance for every state
   - `Is` agrees with `Configuration`
   - every history record is a legal configuration of its parent, and entering through it yields exactly the recorded states
-- **A test helper,** `fsmtest.Exhaust(def, events)`, that fires every event kind in every reachable configuration. It reports `ErrAmbiguous`, `ErrConflict` and `ErrUnhandled` cases, so a definition's guards and coverage are checked in its owner's own tests.
+- **A test helper,** `fsmtest.Exhaust(def, x)`, that explores the configurations reachable from `Start`, breadth first, and fires every event in each. It reports `ErrAmbiguous`, `ErrConflict` and `ErrUnhandled` cases, so a definition's guards and coverage are checked in its owner's own tests.
+  - **It carries the context** each event leaves, since guards read it: a state reached only once the context has changed (a number dialled in full, a failure count used up) is explored too.
+  - **`x.Key`** decides when two contexts count as the same configuration. Without it, the first context to reach a configuration wins. A key over unbounded data is cut off by `x.Limit`.
+  - **The result lists the states visited.** `AssertExhaustive` fails for each problem `x.Allow` doesn't accept, and for each state in `x.Reach` never visited, so a test says which states it expects the exploration to cover, and a gap can't pass unnoticed.
 - **A clone check,** `fsmtest.AssertDeepClone(t, c, opts...)`. It walks a context and its `Clone()` together, by reflection, naming the field for any failure. It fails when:
   - **the two aren't deeply equal.** A `Clone` that drops a field would otherwise pass, and the commit would save, and make live, a context missing it.
   - **they share a pointer, slice or map.** A shallow `Clone` would let an aborted microstep's actions reach the live context, and nothing else would catch it.

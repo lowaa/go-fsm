@@ -1,6 +1,8 @@
 package fsmtest
 
 import (
+	"context"
+	"fmt"
 	"testing"
 
 	"github.com/lowaa/go-fsm"
@@ -40,17 +42,18 @@ func newCtx() *tctx { return &tctx{} }
 
 var abEvents = []ev{"a", "b"}
 
-func summary(ps []Problem[string, ev]) (out []string) {
-	for _, p := range ps {
+func summary(r *Report[string, ev]) (out []string) {
+	for _, p := range r.Problems {
 		out = append(out, p.Snapshot.Leaves[0]+":"+string(p.Event))
 	}
 	return out
 }
 
 func TestExhaustReportsUnhandledPerState(t *testing.T) {
-	ps := Exhaust(chain(t), &Exploration[string, ev, *tctx]{NewCtx: newCtx, Start: ev("start"), Events: abEvents, Limit: 0})
-	assert.Equal(t, []string{"A:b", "B:a", "C:a", "C:b"}, summary(ps))
-	for _, p := range ps {
+	r := Exhaust(chain(t), &Exploration[string, ev, *tctx]{NewCtx: newCtx, Start: ev("start"), Events: abEvents, Limit: 0})
+	assert.Equal(t, []string{"A:b", "B:a", "C:a", "C:b"}, summary(r))
+	assert.Equal(t, []string{"A", "B", "C"}, r.Visited)
+	for _, p := range r.Problems {
 		assert.ErrorIs(t, p.Err, fsm.ErrUnhandled)
 	}
 }
@@ -89,8 +92,8 @@ func TestExhaustReportsAmbiguity(t *testing.T) {
 	})
 	require.NoError(t, err)
 	ps := Exhaust(def, &Exploration[string, ev, *tctx]{NewCtx: newCtx, Start: ev("start"), Events: []ev{"a"}, Limit: 0})
-	require.Len(t, ps, 1)
-	assert.ErrorIs(t, ps[0].Err, fsm.ErrAmbiguous)
+	require.Len(t, ps.Problems, 1)
+	assert.ErrorIs(t, ps.Problems[0].Err, fsm.ErrAmbiguous)
 }
 
 func TestAssertExhaustiveFiltersWithAllow(t *testing.T) {
@@ -107,4 +110,132 @@ func TestAssertExhaustiveFiltersWithAllow(t *testing.T) {
 	onlyC := func(p Problem[string, ev]) bool { return p.Snapshot.Leaves[0] == "C" }
 	assert.False(t, AssertExhaustive(f, chain(t), &Exploration[string, ev, *tctx]{NewCtx: newCtx, Start: ev("start"), Events: abEvents, Allow: []func(Problem[string, ev]) bool{onlyC}}))
 	assert.Len(t, f.errs, 2)
+}
+
+// counting is Root -> A -tick(N<2)-> A, and A -done(N>=2)-> Done: Done is
+// reachable only by carrying the counter across the ticks.
+func counting(t *testing.T) *tdef {
+	t.Helper()
+	low := fsm.Guard[string, ev, *tctx]{Name: "low", Fn: func(c *tctx, _ ev, _ fsm.View[string]) bool { return c.N < 2 }}
+	high := fsm.Guard[string, ev, *tctx]{Name: "high", Fn: func(c *tctx, _ ev, _ fsm.View[string]) bool { return c.N >= 2 }}
+	inc := fsm.Action[string, ev, *tctx, string]{Name: "inc", Fn: func(_ context.Context, c *tctx, _ ev, _ fsm.Out[string, ev, string]) { c.N++ }}
+	def, err := fsm.Define(&fsm.Spec[string, string, ev, *tctx, string]{
+		Root: "Root",
+		States: []fsm.StateSpec[string, ev, *tctx, string]{
+			{ID: "Root", Type: fsm.Composite, Initial: "A"},
+			{ID: "A", Parent: "Root"}, {ID: "Done", Parent: "Root"},
+		},
+		Transitions: []fsm.TransitionSpec[string, string, ev, *tctx, string]{
+			{From: "A", On: "tick", When: low, Type: fsm.Internal, Do: []fsm.Action[string, ev, *tctx, string]{inc}},
+			{From: "A", On: "done", When: high, To: "Done"},
+		},
+	})
+	require.NoError(t, err)
+	return def
+}
+
+func TestExhaustCarriesTheContext(t *testing.T) {
+	x := &Exploration[string, ev, *tctx]{
+		NewCtx: newCtx, Start: ev("start"), Events: []ev{"tick", "done"},
+		Key: func(c *tctx) string { return fmt.Sprint(c.N) },
+	}
+	r := Exhaust(counting(t), x)
+	assert.Contains(t, r.Visited, "Done")
+
+	x.Reach = []string{"Done", "Root"}
+	assert.True(t, AssertExhaustive(&fakeTB{}, counting(t), &Exploration[string, ev, *tctx]{
+		NewCtx: newCtx, Start: ev("start"), Events: x.Events, Key: x.Key, Reach: x.Reach,
+		Allow: []func(Problem[string, ev]) bool{IsUnhandled[string, ev]},
+	}))
+}
+
+func TestExhaustWithoutKeyFirstContextWins(t *testing.T) {
+	r := Exhaust(counting(t), &Exploration[string, ev, *tctx]{NewCtx: newCtx, Start: ev("start"), Events: []ev{"tick", "done"}})
+	assert.NotContains(t, r.Visited, "Done", "A is explored once, with N == 0")
+}
+
+func TestAssertExhaustiveFailsOnUnreachedStates(t *testing.T) {
+	f := &fakeTB{}
+	ok := AssertExhaustive(f, chain(t), &Exploration[string, ev, *tctx]{
+		NewCtx: newCtx, Start: ev("start"), Events: []ev{"a"}, Reach: []string{"B", "C"},
+		Allow: []func(Problem[string, ev]) bool{IsUnhandled[string, ev]},
+	})
+	assert.False(t, ok)
+	assert.Equal(t, []string{"state C was never visited"}, f.errs)
+}
+
+// raising is Root -> A, where entering A raises "loop" and "loop" raises
+// itself, so Start never settles.
+func raising(t *testing.T) *tdef {
+	t.Helper()
+	loop := fsm.Action[string, ev, *tctx, string]{Name: "loop", Fn: func(_ context.Context, _ *tctx, _ ev, out fsm.Out[string, ev, string]) { out.Raise("loop") }}
+	def, err := fsm.Define(&fsm.Spec[string, string, ev, *tctx, string]{
+		Root: "Root",
+		States: []fsm.StateSpec[string, ev, *tctx, string]{
+			{ID: "Root", Type: fsm.Composite, Initial: "A"},
+			{ID: "A", Parent: "Root", Entry: []fsm.Action[string, ev, *tctx, string]{loop}},
+		},
+		Transitions: []fsm.TransitionSpec[string, string, ev, *tctx, string]{
+			{From: "A", On: "loop", Type: fsm.Internal, Do: []fsm.Action[string, ev, *tctx, string]{loop}},
+		},
+	})
+	require.NoError(t, err)
+	return def
+}
+
+func TestExhaustReportsAStartThatFails(t *testing.T) {
+	x := &Exploration[string, ev, *tctx]{NewCtx: newCtx, Start: ev("start"), Events: abEvents, Reach: []string{"A"}}
+	r := Exhaust(raising(t), x)
+	require.Len(t, r.Problems, 1)
+	assert.Nil(t, r.Problems[0].Snapshot)
+	assert.Equal(t, ev("start"), r.Problems[0].Event)
+	assert.ErrorIs(t, r.Problems[0].Err, fsm.ErrLivelock)
+	assert.Empty(t, r.Visited, "nothing was explored")
+
+	f := &fakeTB{}
+	assert.False(t, AssertExhaustive(f, raising(t), x))
+	require.Len(t, f.errs, 2)
+	assert.Contains(t, f.errs[0], "event start in []")
+	assert.Equal(t, "state A was never visited", f.errs[1])
+}
+
+// regions is Root -> C{P{R1{x1,y1}, R2{x2,y2}}, CH, Away}: two leaves are
+// active at once, and a deep history remembers them when C is left.
+func regions(t *testing.T) *tdef {
+	t.Helper()
+	def, err := fsm.Define(&fsm.Spec[string, string, ev, *tctx, string]{
+		Root: "Root",
+		States: []fsm.StateSpec[string, ev, *tctx, string]{
+			{ID: "Root", Type: fsm.Composite, Initial: "C"},
+			{ID: "C", Parent: "Root", Type: fsm.Composite, Initial: "P"},
+			{ID: "P", Parent: "C", Type: fsm.Parallel},
+			{ID: "R1", Parent: "P", Type: fsm.Composite, Initial: "x1"},
+			{ID: "x1", Parent: "R1"}, {ID: "y1", Parent: "R1"},
+			{ID: "R2", Parent: "P", Type: fsm.Composite, Initial: "x2"},
+			{ID: "x2", Parent: "R2"}, {ID: "y2", Parent: "R2"},
+			{ID: "CH", Parent: "C", Type: fsm.DeepHistory},
+			{ID: "Away", Parent: "Root"},
+		},
+		Transitions: []fsm.TransitionSpec[string, string, ev, *tctx, string]{
+			{From: "x1", On: "a", To: "y1"}, {From: "x2", On: "b", To: "y2"},
+			{From: "C", On: "away", To: "Away"}, {From: "Away", On: "back", To: "CH"},
+		},
+	})
+	require.NoError(t, err)
+	return def
+}
+
+func TestExhaustTellsConfigurationsApartByHistory(t *testing.T) {
+	r := Exhaust(regions(t), &Exploration[string, ev, *tctx]{NewCtx: newCtx, Start: ev("start"), Events: []ev{"a", "b", "away", "back"}})
+	assert.Equal(t, []string{"x1", "x2", "y1", "y2", "Away"}, r.Visited, "every leaf is visited")
+
+	// Away is reached with each of the four recorded configurations of C, and
+	// is explored once for each, but only if the history is part of the key.
+	away := 0
+	for _, p := range r.Problems {
+		if p.Snapshot.Leaves[0] == "Away" {
+			away++
+		}
+	}
+	assert.Equal(t, 3*4, away, "a, b and away are unhandled in each of four Away configurations")
 }
