@@ -65,6 +65,7 @@ func TestSaveLaterCommitSupersedesTheRewrite(t *testing.T) {
 	r.expect(KindStop)
 	stopped := Status{Phase: PhaseStopped, Failures: 1}
 	r.tried(stopped)
+	assert.NotContains(t, r.clock.Pending(), testRetry, "the commit stopped the rewrite")
 	r.clock.Advance(testRetry)
 	r.inspect(func(*Context) {})
 	none(t, r.store.tries, "rewrite of a status a commit has saved")
@@ -72,8 +73,8 @@ func TestSaveLaterCommitSupersedesTheRewrite(t *testing.T) {
 	assert.Equal(t, stopped, saved[len(saved)-1])
 }
 
-// A rewrite a commit has superseded is stale, even though its Later still
-// goes off: a status that goes dirty again gets a rewrite of its own, a full
+// A rewrite a commit has superseded is stopped, and stale if it goes off
+// anyway, as a Stop can lose the race: a status that goes dirty again gets a rewrite of its own, a full
 // CommitRetry after it went dirty.
 func TestSaveLaterSupersededRewriteIsStale(t *testing.T) {
 	r := newRigSaving(t, true, SaveLater)
@@ -86,6 +87,7 @@ func TestSaveLaterSupersededRewriteIsStale(t *testing.T) {
 	r.stop()
 	r.expect(KindStop)
 	r.tried(Status{Phase: PhaseStopped}) // dirty; its rewrite is due at testRetry
+	rewrite := r.clock.Last()
 	r.clock.Advance(testRetry / 2)
 
 	r.store.failWith(nil)
@@ -97,7 +99,8 @@ func TestSaveLaterSupersededRewriteIsStale(t *testing.T) {
 	r.expect(KindDialled)
 	r.tried(Status{Phase: PhaseConnected}) // dirty again, with a rewrite of its own
 
-	r.clock.Advance(testRetry / 2) // the stale rewrite goes off
+	rewrite.Deliver() // the stopped rewrite goes off anyway: its Stop lost the race
+	r.clock.Advance(testRetry / 2)
 	r.inspect(func(*Context) {})
 	none(t, r.store.tries, "the stale rewrite")
 	r.clock.Advance(testRetry / 2)

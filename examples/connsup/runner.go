@@ -37,10 +37,17 @@ type runner struct {
 
 	mu    sync.Mutex
 	conns map[int]Conn
+
+	// timers are the timers running, by name. Only Run touches them, on the
+	// actor's goroutine, so they need no lock.
+	timers map[TimerName]*fsmactor.Pending
 }
 
 func newRunner(cfg *Config) *runner {
-	return &runner{addr: cfg.Addr, dialer: cfg.Dialer, log: cfg.Logger, conns: map[int]Conn{}}
+	return &runner{
+		addr: cfg.Addr, dialer: cfg.Dialer, log: cfg.Logger,
+		conns: map[int]Conn{}, timers: map[TimerName]*fsmactor.Pending{},
+	}
 }
 
 // Run starts one effect, on the actor's goroutine, and returns without
@@ -54,7 +61,17 @@ func (r *runner) Run(_ context.Context, f Effect, w *work) {
 	case CloseConn:
 		r.closeConn(f, w)
 	case StartTimer:
-		w.After(f.After, Timeout{Timer: f.Name, Gen: f.Gen})
+		r.stopTimer(f.Name)
+		r.timers[f.Name] = w.After(f.After, Timeout{Timer: f.Name, Gen: f.Gen})
+	case StopTimer:
+		r.stopTimer(f.Name)
+	}
+}
+
+func (r *runner) stopTimer(name TimerName) {
+	if p, ok := r.timers[name]; ok {
+		p.Stop()
+		delete(r.timers, name)
 	}
 }
 

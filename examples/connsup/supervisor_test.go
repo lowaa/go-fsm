@@ -43,6 +43,7 @@ func TestHappyPath(t *testing.T) {
 	r.expect(KindDialled)
 	r.status(Status{Phase: PhaseConnected})
 	r.armed(TimerHeartbeat)
+	assert.Equal(t, []time.Duration{heartbeatT}, r.clock.Pending(), "leaving Connecting stopped its timer")
 
 	for range 2 {
 		r.advance(heartbeatT, KindTimeout)

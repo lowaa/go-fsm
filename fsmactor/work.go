@@ -130,11 +130,22 @@ func (w *Work[S, E, C]) AfterScope(scope S, fn func(ctx context.Context) (ev E, 
 }
 
 // After posts ev after d on the actor's clock. The timer is tracked and
-// stopped at Close. Pair it with fsm.Generations, so a timer that fires
-// after the machine has moved on is recognised as stale.
-func (w *Work[S, E, C]) After(d time.Duration, ev E) {
-	w.later(d, func() { w.post(ev) })
+// stopped at Close, and the Pending stops it sooner. Pair it with
+// fsm.Generations, so a timer that fires after the machine has moved on is
+// recognised as stale: a Stop can lose the race with the timer.
+func (w *Work[S, E, C]) After(d time.Duration, ev E) *Pending {
+	return w.later(d, func() { w.post(ev) })
 }
+
+// Pending is a timer After or Later armed.
+type Pending struct{ stop func() bool }
+
+// Stop prevents the timer's call, and reports whether it did. It is false
+// when the timer has fired or begun, or the actor has closed. An After's
+// event may then be in the mailbox already, which is why the machine still
+// guards against stale timeouts. Stop is safe from any goroutine, and more
+// than once.
+func (p *Pending) Stop() bool { return p.stop() }
 
 // Later runs fn after d on the actor's clock: owner-side work, such as
 // rewriting a record a commit hook couldn't save, after a backoff. fn runs on
@@ -142,25 +153,26 @@ func (w *Work[S, E, C]) After(d time.Duration, ev E) {
 // hook's writes and needs no lock. Nothing is posted to the machine: it isn't
 // an event, so there is no Fire, no reply and no AfterEvent; a Later that
 // changes what AfterEvent publishes, such as a saved-or-dirty flag, publishes
-// it itself. It gets the
-// current view and context, which it must not keep or change, and w, to
-// schedule more, such as a longer backoff. The timer is tracked and stopped at
-// Close, and fn never begins once the loop has seen Close cancel the
-// actor's context: one the loop has already begun finishes. It queues like an event, so it waits
-// behind events held for a retry. Like AfterEvent, fn may Post to the actor,
-// but must not Call or Inspect it, which would wait for its own goroutine.
-func (w *Work[S, E, C]) Later(d time.Duration, fn func(ctx context.Context, v fsm.View[S], c C, w *Work[S, E, C])) {
-	w.later(d, func() {
+// it itself. It gets the current view and context, which it must not keep or
+// change, and w, to schedule more, such as a longer backoff. The timer is
+// tracked and stopped at Close, and the Pending stops it sooner. fn never
+// begins once the loop has seen Close cancel the actor's context: one the loop
+// has already begun finishes. Once the timer has fired, fn is queued like an
+// event, so it waits behind events held for a retry, and Stop no longer
+// prevents it. Like AfterEvent, fn may Post to the actor, but must not Call or
+// Inspect it, which would wait for its own goroutine.
+func (w *Work[S, E, C]) Later(d time.Duration, fn func(ctx context.Context, v fsm.View[S], c C, w *Work[S, E, C])) *Pending {
+	return w.later(d, func() {
 		w.between(func(ctx context.Context, v fsm.View[S], c C) { fn(ctx, v, c, w) })
 	})
 }
 
 // later calls f after d, as a tracked timer.
-func (w *Work[S, E, C]) later(d time.Duration, f func()) {
+func (w *Work[S, E, C]) later(d time.Duration, f func()) *Pending {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.closed {
-		return
+		return &Pending{stop: func() bool { return false }}
 	}
 	w.lastKey++
 	key := w.lastKey
@@ -171,6 +183,21 @@ func (w *Work[S, E, C]) later(d time.Duration, f func()) {
 		defer w.exit()
 		f()
 	})
+	return &Pending{stop: func() bool { return w.stopTimer(key) }}
+}
+
+// stopTimer stops the timer key, unless it has fired or Close has stopped
+// it: either took it out of timers first. A clock Stop that loses the race
+// with the call leaves it to fire, which runs it.
+func (w *Work[S, E, C]) stopTimer(key uint64) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	t, ok := w.timers[key]
+	if !ok {
+		return false
+	}
+	delete(w.timers, key)
+	return t.Stop()
 }
 
 // fire counts a timer's call as running, unless Close came first. A Stop can

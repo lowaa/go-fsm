@@ -139,19 +139,26 @@ type CloseConn struct {
 	Reason  string
 }
 
-// StartTimer asks for a Timeout{Name, Gen} after After. There is no stopping
-// it: the state that armed it disarms its generation when it's left, and the
-// Timeout it delivers then is stale, and ignored.
+// StartTimer asks for a Timeout{Name, Gen} after After, replacing any timer
+// of that name still running.
 type StartTimer struct {
 	Name  TimerName
 	After time.Duration
 	Gen   int
 }
 
+// StopTimer asks for the timer Name to be stopped. It may already have gone
+// off, so the state that armed it also disarms its generation, which makes a
+// Timeout that comes anyway stale, and ignored.
+type StopTimer struct {
+	Name TimerName
+}
+
 func (Dial) effect()       {}
 func (Ping) effect()       {}
 func (CloseConn) effect()  {}
 func (StartTimer) effect() {}
+func (StopTimer) effect()  {}
 
 // Phase is what an observer needs to know of the machine's state.
 type Phase int
