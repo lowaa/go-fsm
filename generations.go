@@ -14,8 +14,9 @@ import (
 // been replaced, the outcome of an effect the machine has moved past.
 //
 // Keep it by value in the context. The zero value is ready to use, Clone is
-// deep, and it marshals to JSON, so a persisted context keeps it. Numbers rise across all names and are never reused, not even after
-// a Disarm, so a stale event can't match a later arming.
+// deep, and it marshals to JSON, so a persisted context keeps it. Numbers
+// rise across all names and are never reused, not even after a Disarm, so a
+// stale event can't match a later arming.
 type Generations[Name comparable] struct {
 	last int
 	cur  map[Name]int

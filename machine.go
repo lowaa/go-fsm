@@ -42,8 +42,9 @@ func (m *Machine[S, K, E, C, F]) OnCommit(f CommitFunc[S, E, C]) { m.commit = f 
 // Start enters the initial configuration as a microstep of its own, with ev
 // as the event its entry actions see. ev is never matched against
 // transitions, nor asked its kind, so it may be the zero Event, a nil
-// interface included. If the initial commit fails, nothing has started, and Start may
-// be called again.
+// interface included; the entry actions still get it, and must expect it.
+// If the initial commit fails, nothing has started, and Start may be called
+// again.
 func (m *Machine[S, K, E, C, F]) Start(ctx context.Context, ev E) (*Result[E, F], error) {
 	res := &Result[E, F]{}
 	switch {

@@ -1,10 +1,14 @@
 package connsup
 
 import (
+	"context"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/lowaa/go-fsm"
 )
 
 // tried reads the Store's next save, failed or not.
@@ -73,9 +77,10 @@ func TestSaveLaterCommitSupersedesTheRewrite(t *testing.T) {
 	assert.Equal(t, stopped, saved[len(saved)-1])
 }
 
-// A rewrite a commit has superseded is stopped, and stale if it goes off
-// anyway, as a Stop can lose the race: a status that goes dirty again gets a rewrite of its own, a full
-// CommitRetry after it went dirty.
+// A rewrite a commit has superseded is stopped; one whose call was already
+// queued when the commit stopped it finds itself stale, and saves nothing. A
+// status that goes dirty again gets a rewrite of its own, a full CommitRetry
+// after it went dirty.
 func TestSaveLaterSupersededRewriteIsStale(t *testing.T) {
 	r := newRigSaving(t, true, SaveLater)
 	r.connect()
@@ -87,23 +92,35 @@ func TestSaveLaterSupersededRewriteIsStale(t *testing.T) {
 	r.stop()
 	r.expect(KindStop)
 	r.tried(Status{Phase: PhaseStopped}) // dirty; its rewrite is due at testRetry
-	rewrite := r.clock.Last()
-	r.clock.Advance(testRetry / 2)
-	rewrite.Stop() // the clock begins the call, so the saver's Stop will lose the race
 
+	// Hold the actor, so the Start and then the rewrite's call queue behind.
+	held, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	letGo := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(letGo) // a failed check mustn't leave the actor held, or Close hangs
+	go func() {
+		_ = r.sup.actor.Inspect(context.Background(), func(fsm.View[State], *Context) {
+			close(held)
+			<-release
+		})
+	}()
+	<-held
 	r.store.failWith(nil)
 	r.start()
+	r.clock.Advance(testRetry) // the rewrite's call is queued, behind the Start
+	letGo()
 	r.expect(KindStart)
-	r.tried(connectingAfter(0)) // saved, so the armed rewrite is stale
+	r.tried(connectingAfter(0)) // saved: its Stop of the queued rewrite comes too late
+	r.inspect(func(*Context) {})
+	none(t, r.store.tries, "the stale rewrite")
+
 	r.store.failWith(errBoom)
 	r.nextDial().succeed(newFakeConn())
 	r.expect(KindDialled)
 	r.tried(Status{Phase: PhaseConnected}) // dirty again, with a rewrite of its own
-
-	rewrite.Deliver() // the stopped rewrite goes off anyway: its Stop lost the race
 	r.clock.Advance(testRetry / 2)
 	r.inspect(func(*Context) {})
-	none(t, r.store.tries, "the stale rewrite")
+	none(t, r.store.tries, "a rewrite before CommitRetry")
 	r.clock.Advance(testRetry / 2)
 	r.tried(Status{Phase: PhaseConnected})
 }

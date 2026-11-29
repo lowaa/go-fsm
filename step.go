@@ -322,24 +322,23 @@ func (st *step[S, K, E, C, F]) execute(ctx context.Context, res *Result[E, F]) e
 		out.state, out.trans = s, nil
 		out.run(ctx, m.def.states[s].entry, work, st.ev)
 	}
-	var from, to *Snapshot[S]
-	if m.commit != nil || m.obs != nil {
-		from, to = m.snapshot(m.active, m.records), m.snapshot(st.next, st.records)
-	}
+	records := m.records
 	if m.commit != nil {
 		c := &Commit[S, E, C]{
-			Event: st.ev, From: from, To: to, Before: m.ctx, After: work,
+			Event: st.ev, From: m.snapshot(m.active, m.records), To: m.snapshot(st.next, st.records), Before: m.ctx, After: work,
 			Transitions: st.names(), Taken: st.taken(), Notes: out.notes,
 		}
 		if err := m.commit(ctx, c); err != nil {
 			return fmt.Errorf("%w: %w", ErrCommit, err)
 		}
 	}
+	from := m.active
 	m.active, m.records, m.ctx = st.next, st.records, work
 	res.Effects = append(res.Effects, out.effects...)
 	m.queue = append(m.queue, out.raised...)
 	if m.obs != nil {
-		m.obs.Microstep(st.ev, st.names(), from, to)
+		// Snapshots of its own, as the hook may have changed the commit's.
+		m.obs.Microstep(st.ev, st.names(), m.snapshot(from, records), m.snapshot(st.next, st.records))
 	}
 	return nil
 }

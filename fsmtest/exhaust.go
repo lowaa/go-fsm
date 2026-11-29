@@ -53,6 +53,9 @@ type Report[State comparable, Event any] struct {
 	// and Events how many events were fired in them, Start not included:
 	// the exploration's size.
 	Configurations, Events int
+	// Truncated is set when Exploration.Limit stopped the exploration with
+	// configurations still to explore, so it isn't exhaustive.
+	Truncated bool
 }
 
 // ErrInvariant is wrapped by the Err of a Problem for an Exploration.Invariant
@@ -110,7 +113,10 @@ type Exploration[State comparable, Event, Ctx, Effect any] struct {
 	// generation, so both their current and their stale forms are explored.
 	EventsFor func(c Ctx) []Event
 	// Limit stops the exploration after that many configurations, when > 0.
-	Limit int
+	// AssertExhaustive fails an exploration it cut short, unless
+	// AllowTruncated is set.
+	Limit          int
+	AllowTruncated bool
 	// Reach lists states that AssertExhaustive requires the exploration to
 	// have visited, active as a leaf or as an ancestor of one.
 	Reach []State
@@ -208,10 +214,13 @@ func Exhaust[State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.Cloner[Ctx
 		if x.Limit > 0 {
 			level = level[:min(len(level), x.Limit-n)]
 		}
+		// The rest of a level cut short is dropped, unexplored.
+		ex.report.Truncated = len(level) < len(ex.queue)
 		ex.queue = nil
 		ex.level(level)
 		n += len(level)
 	}
+	ex.report.Truncated = ex.report.Truncated || len(ex.queue) > 0
 	return ex.report
 }
 
@@ -271,6 +280,10 @@ func AssertExhaustive[State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.C
 			leaves = p.Snapshot.Leaves
 		}
 		t.Errorf("event %v in %v: %v", p.Event, leaves, p.Err)
+	}
+	if r.Truncated && !x.AllowTruncated {
+		ok = false
+		t.Errorf("the exploration stopped at Limit %d with configurations unexplored: raise Limit, or set AllowTruncated", x.Limit)
 	}
 	seen := map[State]bool{}
 	for _, s := range r.Visited {

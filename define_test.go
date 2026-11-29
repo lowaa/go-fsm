@@ -1,6 +1,7 @@
 package fsm
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -320,4 +321,35 @@ func TestDefineReportsProblemsInDeclarationOrder(t *testing.T) {
 	msg := first.Error()
 	assert.Less(t, strings.Index(msg, "A1 has"), strings.Index(msg, "A2 has"))
 	assert.Less(t, strings.Index(msg, "A2 has"), strings.Index(msg, "B has"))
+}
+
+// A definition is a copy: changing the spec it was made from, down to the
+// slices of actions and effects, changes nothing it does.
+func TestADefinitionDoesntChangeWithItsSpec(t *testing.T) {
+	s := counter()
+	s.States = append(s.States, tstate{ID: "X", Parent: "Root", Type: Choice, Branches: []BranchSpec[string, ev, *tctx, string]{
+		{To: "A", Emit: []string{"branched"}},
+	}})
+	s.Transitions = append(s.Transitions, ttrans{From: "B", On: "x", To: "X"})
+	s.States[2].Entry = []tact{incAct()} // B's
+	def := define(t, s)
+	m, err := def.Restore(&tctx{}, &Snapshot[string]{Leaves: []string{"A"}}, nil)
+	require.NoError(t, err)
+
+	s.Transitions[0].Type, s.Transitions[0].To = Ignore, ""
+	s.Transitions[0].Emit[0] = "changed"
+	s.Transitions[0].Do[0] = tact{Name: "changed"}
+	s.States[1].ID = "Changed"
+	s.States[2].Entry[0] = tact{Name: "changed"}
+	s.States[3].Branches[0].Emit[0] = "changed"
+
+	res, err := m.Fire(context.Background(), ev{kind: "go"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"went"}, res.Effects)
+	assert.Equal(t, []string{"B"}, m.Configuration())
+	assert.Equal(t, 2, m.Context().N, "the transition's and B's entry action, as they were defined")
+	res, err = m.Fire(context.Background(), ev{kind: "x"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"branched"}, res.Effects)
+	assert.Contains(t, def.Describe(), "on go -> B do inc")
 }

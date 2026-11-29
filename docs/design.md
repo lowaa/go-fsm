@@ -126,7 +126,7 @@ res, err := m.Fire(ctx, ev)              // runs to completion; res is never nil
 for _, f := range res.Effects { ... }    // the owner runs them, in order, and fires their outcomes
 res.Unprocessed                          // after an error part-way: the events not handled, in order
 m.Is(Busy)                               // true if Busy or any descendant is active
-m.Configuration()                        // the active leaves, in region order
+m.Configuration()                        // the active leaves, in document order
 m.Context()                              // the current Ctx: call it each time, as each commit replaces it
 m.Can(ev)                                // whether ev would be handled, guards included
 
@@ -228,7 +228,7 @@ var hasOpenAsk = guard{Name: "has an open ask", Fn: func(c *agentContext, _ Agen
 - the commit sees `From` as an empty snapshot
 - their effects and raised events come back in the result, as from `Fire`
 
-`ev` is only for the entry actions: it's never matched against transitions, and the engine never calls its `Kind`. It may be the zero `Event`, a nil interface included, when the entry actions don't need one, so no kind has to be kept for it; a kind kept for it, such as `KindStart`, reads best in logs. `fsmslog` logs a nil one, interface or pointer, as `none`. If the initial commit fails, nothing has started: `Start` returns `ErrCommit`, and may be called again. Once that commit succeeds, the machine has started, even if a raised event then fails, which comes back in `res.Unprocessed` as from `Fire`. `Fire` before `Start` returns `ErrNotStarted`, and `Start` on a started machine returns `ErrStarted`. After `Start`'s own errors (`ErrCommit` on the initial commit, `ErrStarted`, `ErrReentrant`), `res.Unprocessed` is empty, as `ev` isn't an event to fire. `Restore` returns a machine that has already started.
+`ev` is only for the entry actions: it's never matched against transitions, and the engine never calls its `Kind`. It may be the zero `Event`, a nil interface included, when the entry actions don't need one, so no kind has to be kept for it. The entry actions are still given it, so an action that reads the event must expect the zero one at Start; a kind kept for it, such as `KindStart`, reads best in logs. `fsmslog` logs a nil one, interface or pointer, as `none`. If the initial commit fails, nothing has started: `Start` returns `ErrCommit`, and may be called again. Once that commit succeeds, the machine has started, even if a raised event then fails, which comes back in `res.Unprocessed` as from `Fire`. `Fire` before `Start` returns `ErrNotStarted`, and `Start` on a started machine returns `ErrStarted`. After `Start`'s own errors (`ErrCommit` on the initial commit, `ErrStarted`, `ErrReentrant`), `res.Unprocessed` is empty, as `ev` isn't an event to fire. `Restore` returns a machine that has already started.
 
 ## Semantics
 
@@ -297,7 +297,7 @@ The chosen transitions run as one microstep, in this order:
    All of this happens before any action runs, so the actions and the commit see the final target.
 2. **Copy the context.** The actions work on `c.Clone()`, so the current context is untouched until the commit.
 3. **Exit actions,** in exactly the reverse of the order the states would be entered: innermost first, and the last region first, as SCXML exits in reverse document order.
-4. **Transition actions,** in the order the transitions were chosen (region order). A transition that went through choices runs, after its own actions, the actions of each branch it took, in the order it took them.
+4. **Transition actions,** in the order the transitions were chosen: the document order of the leaves they were chosen for. A transition that went through choices runs, after its own actions, the actions of each branch it took, in the order it took them.
 5. **Entry actions,** outermost first, depth first, and regions in declaration order: for `P{R1{y1}, R2{x2}}`, that's `P`, `R1`, `y1`, `R2`, `x2`. Exits of the same states run `x2`, `R2`, `y1`, `R1`, `P`.
 6. **Commit.** `OnCommit` runs once per microstep, with a `Commit`: the event, the whole before and after snapshots (configurations and history records), and the context before and after the actions. It runs for every microstep that took a transition, internal ones and a `Reenter` included, as the context may have changed even when the configuration didn't. The hook decides whether there's anything to write by comparing `After` with what it last saved, not with `Before`: the owner may have changed the context between `Fire`s (below), and that change is in both. A microstep of only `Ignore`s ran nothing and doesn't commit.
    - **If the commit fails,** the microstep is aborted: the copy is thrown away, with the effects and raised events the actions produced. The configuration, history records and context are as before it. `Fire` returns `ErrCommit` wrapping the error.
@@ -398,7 +398,7 @@ Because no entry action runs, nothing they would have started is running either.
 
 ### Concurrency
 
-A Machine isn't safe for concurrent use. Its owner, slop-bot's per-agent actor, is the only goroutine that calls it. Calling `Fire` on a machine from inside its own `Fire` (from an action, the commit hook or the observer) gets `ErrReentrant`; an action should use `out.Raise`. A Definition is immutable and may be shared. The snapshots the commit hook and the observer get are copies, which they may keep. The contexts in a `Commit` aren't: the hook reads them and leaves them alone.
+A Machine isn't safe for concurrent use. Its owner, slop-bot's per-agent actor, is the only goroutine that calls it. Calling `Fire` on a machine from inside its own `Fire` (from an action, the commit hook or the observer) gets `ErrReentrant`; an action should use `out.Raise`. A Definition is immutable and may be shared: `Define` copies the spec, so changing the spec afterwards changes nothing. The snapshots the commit hook and the observer get are copies of their own, which they may keep or change. The contexts in a `Commit` aren't: the hook reads them and leaves them alone.
 
 **The context is the machine's.** Each commit replaces it with the copy the actions changed, so a pointer the owner kept from `New`, or from an earlier `m.Context()`, is stale after the next commit.
 - **Between `Fire`s,** the owner reaches the context through `m.Context()` each time, including to load outside facts into it before `Fire`. Such a write goes straight into the live context, outside any commit. A fact a guard only reads needs no saving. A write to something the owner persists is saved by the owner, or at the next commit, which compares `After` with what was last saved.
@@ -489,7 +489,8 @@ These are sentinel errors, for checking with `errors.Is`. They wrap details: the
 | `ErrLivelock` | Raised events went past the chain limit |
 | `ErrReentrant` | `Fire` or `Start` was called from inside the machine's own `Fire` or `Start`: an action, the commit hook or the observer |
 | `ErrNotStarted`, `ErrStarted` | `Fire` before `Start`, or `Start` twice |
-| `ErrInvalidSnapshot` | `Restore` was given an impossible configuration or history record |
+| `ErrInvalidSnapshot` | `Restore` or `Complete` was given an impossible configuration or history record |
+| `ErrInvalidSpec` | `Define` found problems in the spec: it wraps every one, joined |
 
 ## Testing
 
@@ -519,7 +520,7 @@ These are sentinel errors, for checking with `errors.Is`. They wrap details: the
   It's the reference for changing how the engine works rather than what it does: making it faster must reproduce the trace exactly. Every order change made deliberately in the engine (effects before or after actions, exit order, entry order, which leaf's candidate comes first) fails it. Regenerate it with `-update` only for a change meant to change behaviour, in its own commit, saying why.
 - **A test helper,** `fsmtest.Exhaust(def, x)`, that explores the configurations reachable from `Start`, breadth first, and fires every event in each. It reports `ErrAmbiguous`, `ErrConflict` and `ErrUnhandled` cases, so a definition's guards and coverage are checked in its owner's own tests.
   - **It carries the context** each event leaves, since guards read it: a state reached only once the context has changed (a number dialled in full, a failure count used up) is explored too.
-  - **`x.Key`** decides when two contexts count as the same configuration. Without it, the first context to reach a configuration wins. A key over unbounded data is cut off by `x.Limit`.
+  - **`x.Key`** decides when two contexts count as the same configuration. Without it, the first context to reach a configuration wins. A key over unbounded data is cut off by `x.Limit`. An exploration a limit cut short sets `Report.Truncated`, and `AssertExhaustive` fails it unless `x.AllowTruncated` says that's expected: a limit too low would otherwise pass as proof.
   - **The result lists the states visited.** `AssertExhaustive` fails for each problem `x.Allow` doesn't accept, and for each state in `x.Reach` never visited, so a test says which states it expects the exploration to cover, and a gap can't pass unnoticed.
   - **`x.From`** adds seeds, each a snapshot and a context restored as a starting point, for states that are costly to reach by events, such as those a recorded run passed through. With no `x.NewCtx`, only the seeds are explored.
   - **`x.Invariant`** is checked on every machine the exploration reaches, the seeds' and Start's included, and a failure is a problem wrapping `fsmtest.ErrInvariant`, with the configuration that broke it in `Reached`. Each broken configuration is reported once, by the first event found to reach it. It's the rule a definition must keep in every state, such as "a lease is held only while attached", checked across every path to it.
@@ -612,10 +613,10 @@ stateDiagram-v2
 
 ## Project setup
 
-- **Code:** the package `fsm`, plus `fsmtest` for test helpers and `fsmslog` for logging. Go 1.27, generics throughout.
+- **Code:** the package `fsm`, plus `fsmtest` for test helpers, `fsmslog` for logging, `fsmactor` for running a machine as an actor (`docs/fsmactor.md`), and two worked examples in `examples/`. Go 1.27, generics throughout.
 - **Quality tooling** (`CONTRIBUTING.md`): `test.sh` lints (any finding fails) and runs `go test -race`, fuzz seeds included; `quality.sh` ratchets coverage; `mutation.sh` ratchets mutation scores, weekly; `scan.sh` runs govulncheck and gitleaks. The tools are pinned in their own module, `tools/`, so the library takes no dependency on them.
 - **CI:** GitHub Actions run the same scripts, plus CodeQL, with actions pinned by SHA.
-- **Releases:** semver tags. slop-bot requires a tagged version, so it doesn't need a `replace`.
+- **Releases:** semver tags, each with its entry in `CHANGELOG.md`: what changed, and for a breaking change, how to move to it. slop-bot requires a tagged version, so it doesn't need a `replace`.
 
 ## Decisions
 

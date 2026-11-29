@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 )
 
@@ -61,10 +62,13 @@ type transition[State, Kind comparable, Event HasKind[Kind], Ctx, Effect any] st
 }
 
 // Define validates spec and compiles it. Every problem found is reported, in
-// one error wrapping ErrInvalidSpec.
+// one error wrapping ErrInvalidSpec. The definition keeps a copy of spec, so
+// changing spec afterwards doesn't change it. The copy is of the spec's
+// slices: effects that are pointers or maps still point at what the
+// caller's do.
 func Define[State, Kind comparable, Event HasKind[Kind], Ctx Cloner[Ctx], Effect any](spec *Spec[State, Kind, Event, Ctx, Effect]) (*Definition[State, Kind, Event, Ctx, Effect], error) {
 	b := &builder[State, Kind, Event, Ctx, Effect]{
-		spec: spec,
+		spec: spec.clone(),
 		def: &Definition[State, Kind, Event, Ctx, Effect]{
 			index: map[State]int{},
 			byKey: map[stateKind[Kind]][]int{},
@@ -76,6 +80,29 @@ func Define[State, Kind comparable, Event HasKind[Kind], Ctx Cloner[Ctx], Effect
 		return nil, fmt.Errorf("%w: %w", ErrInvalidSpec, errors.Join(b.errs...))
 	}
 	return b.def, nil
+}
+
+// clone copies every slice of the spec the definition keeps a pointer into
+// or reads at run time; guards' and actions' funcs are shared, as they're
+// values that can't change.
+func (s *Spec[S, K, E, C, F]) clone() *Spec[S, K, E, C, F] {
+	c := *s
+	c.States = slices.Clone(s.States)
+	for i := range c.States {
+		st := &c.States[i]
+		st.Entry, st.Exit = slices.Clone(st.Entry), slices.Clone(st.Exit)
+		st.Branches = slices.Clone(st.Branches)
+		for j := range st.Branches {
+			br := &st.Branches[j]
+			br.Do, br.Emit = slices.Clone(br.Do), slices.Clone(br.Emit)
+		}
+	}
+	c.Transitions = slices.Clone(s.Transitions)
+	for i := range c.Transitions {
+		t := &c.Transitions[i]
+		t.Do, t.Emit = slices.Clone(t.Do), slices.Clone(t.Emit)
+	}
+	return &c
 }
 
 // builder holds what compiling and validating share, so each check is a

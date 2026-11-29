@@ -239,3 +239,50 @@ func TestExhaustTellsConfigurationsApartByHistory(t *testing.T) {
 	}
 	assert.Equal(t, 3*4, away, "a, b and away are unhandled in each of four Away configurations")
 }
+
+// A Limit that cuts the exploration short says so, and AssertExhaustive
+// fails it unless the test allows it: a limit too low is no proof.
+func TestATruncatedExplorationSaysSo(t *testing.T) {
+	x := func(limit int) *Exploration[string, ev, *tctx, string] {
+		return &Exploration[string, ev, *tctx, string]{NewCtx: newCtx, Start: ev("start"), Events: abEvents, Limit: limit,
+			Allow: []func(Problem[string, ev]) bool{IsUnhandled[string, ev]}}
+	}
+	assert.True(t, Exhaust(chain(t), x(2)).Truncated)
+	assert.False(t, Exhaust(chain(t), x(3)).Truncated, "a limit the exploration ends at")
+	assert.False(t, Exhaust(chain(t), x(0)).Truncated)
+
+	f := &fakeTB{}
+	assert.False(t, AssertExhaustive(f, chain(t), x(2)))
+	assert.Equal(t, []string{"the exploration stopped at Limit 2 with configurations unexplored: raise Limit, or set AllowTruncated"}, f.errs)
+	allowed := x(2)
+	allowed.AllowTruncated = true
+	f = &fakeTB{}
+	assert.True(t, AssertExhaustive(f, chain(t), allowed), f.all())
+}
+
+// A limit that cuts a level partway is a truncation too, though what was
+// explored reached nothing new: here A's two dead ends, and two seeds.
+func TestATruncationMidLevel(t *testing.T) {
+	def, err := fsm.Define(&fsm.Spec[string, string, ev, *tctx, string]{
+		Root: "Root",
+		States: []fsm.StateSpec[string, ev, *tctx, string]{
+			{ID: "Root", Type: fsm.Composite, Initial: "A"},
+			{ID: "A", Parent: "Root"}, {ID: "B", Parent: "Root"}, {ID: "C", Parent: "Root"},
+		},
+		Transitions: []fsm.TransitionSpec[string, string, ev, *tctx, string]{
+			{From: "A", On: "a", To: "B"}, {From: "A", On: "b", To: "C"},
+		},
+	})
+	require.NoError(t, err)
+	r := Exhaust(def, &Exploration[string, ev, *tctx, string]{NewCtx: newCtx, Events: abEvents, Limit: 2})
+	assert.Equal(t, 2, r.Configurations)
+	assert.True(t, r.Truncated, "C, in the level cut, was never explored")
+
+	seed := func(s string) Seed[string, *tctx] {
+		return Seed[string, *tctx]{Snapshot: &fsm.Snapshot[string]{Leaves: []string{s}}, Ctx: &tctx{}}
+	}
+	r = Exhaust(def, &Exploration[string, ev, *tctx, string]{Events: abEvents, Limit: 1, From: []Seed[string, *tctx]{seed("B"), seed("C")}})
+	assert.True(t, r.Truncated, "seed C was never explored")
+	r = Exhaust(def, &Exploration[string, ev, *tctx, string]{Events: abEvents, Limit: 2, From: []Seed[string, *tctx]{seed("B"), seed("C")}})
+	assert.False(t, r.Truncated, "both seeds, at exactly the limit")
+}

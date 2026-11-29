@@ -1,0 +1,80 @@
+# Changelog
+
+What each release changed. A **breaking** change says how to move to it. Before 1.0, a minor release may break the API. The design behind each change is in `docs/design.md` (its Decisions) and `docs/fsmactor.md`.
+
+## v0.5.1
+
+### Fixed
+- **`Define` copies the spec.** Before, a `Definition` kept pointers into the caller's `Spec`, so changing the spec after `Define` changed the definition, even into shapes `Define` would have rejected.
+- **The commit hook and the observer get snapshots of their own.** Before, they shared one, so a hook that changed its snapshot changed what the observer saw.
+- **`fsmactor` no longer deadlocks with a clock that calls back at once.** It used to hold a lock across `Clock.AfterFunc` and `Timer.Stop`, so a fake clock that fired a zero wait before returning, or whose `Stop` waited for a running call, hung the actor.
+
+### Changed
+- **`fsmactor`: a `Pending.Stop` now wins whenever it comes before the timer's call reaches the actor,** including after the clock has begun the call. So fewer stale timeouts arrive. One that was already in the mailbox still does, so keep the generation guard (`fsm.Generations`).
+  - A test that fakes a stale timeout by firing a stopped timer by hand now sees nothing. Post the stale event directly instead.
+- **`fsmtest`: `AssertExhaustive` fails an exploration that `Limit` cut short,** which `Report.Truncated` now reports, a level cut partway included. Set `Exploration.AllowTruncated` where that's expected.
+- **`fsmactor`: `Done` waits until the actor is done with its clock,** a timer still being armed when `Close` came included.
+
+### Docs
+- A changelog: this file.
+- Start's entry actions are given the event passed to `Start`, which may be the zero `Event`, so they must handle it.
+
+## v0.5.0
+
+### Added
+- **`Note`:** each of `Commit.Notes` says the region its action belongs to and, for a transition's or a branch's action, the transition.
+- **`Observer.Dropped` gets the snapshot** the event was dropped in. `fsmslog` logs its leaves.
+- **`fsmtest.Exploration.Step`:** a check given each step's event and effects, Start's included. A failure wraps `ErrStep`.
+- **`Exploration.OnCommit`:** the owner's commit hook, run on every explored step and called one at a time across workers.
+- **Report counts:** `Report.Configurations` and `Report.Events`.
+- **A zero Start event:** Start's event may be the zero `Event`, a nil interface or pointer included. The engine never asks its kind, and `fsmslog` logs it as `none`.
+
+### Breaking
+- **`Commit.Notes` is `[]Note`:** read `n.Text` where you read the string.
+- **`Observer.Dropped(ev, unhandled, in *Snapshot[State])`:** add the parameter to every `Observer`.
+- **`fsmtest.Exploration[State, Event, Ctx, Effect]`:** add the definition's `Effect` type argument.
+
+## v0.4.0
+
+### Added
+- **`fsmactor` retry backoff:** `RetryPolicy.Factor` and `Max`.
+- **Stoppable timers:** `Work.After` and `Work.Later` return a `*Pending`.
+- **`Definition.States()`:** the definition's states, in document order.
+- **`Exploration.Workers`:** `fsmtest.Exhaust` explores in parallel, with the same report for any number of workers.
+
+### Changed
+- **`Exhaust` runs concurrently by default, on one goroutine per CPU.** Guards, actions, `Clone` and events must not share anything they change. `Workers: 1` restores the old behaviour.
+
+## v0.3.1
+
+v0.3.0 republished, as the module proxy had cached a failed fetch of it. Docs only.
+
+## v0.3.0
+
+### Added
+- **Branch fields:** choice branches gain `Name`, `Do` and `Emit`.
+- **`Commit.Taken`:** where each transition came from and went, and its branches.
+- **`Commit.Notes`** and **`Out.Note`.**
+- **`Out.Exited`.**
+- **`Generations.Armed`.**
+- **`Mermaid()` leaves ignores out;** `ShowIgnores()` draws them.
+- **`Exploration.From`** (seeds), **`Invariant`** and **`Observer`**.
+- **`fsmactor.Handled`.**
+
+### Breaking
+- **`BranchSpec`** gains the `Effect` type parameter.
+- **`AfterEvent`** takes `(ctx, *Handled)`.
+- **`Out`** gains `Note` and `Exited`: add both to a hand-written `Out`.
+
+## v0.2.0
+
+### Added
+- **`fsmactor`:** runs a machine as an actor (`docs/fsmactor.md`). `examples/connsup` is rewritten on it.
+
+## v0.1.1
+
+Exported type parameters use the core's descriptive names. No API or behaviour change.
+
+## v0.1.0
+
+The first version: the engine, `fsmtest`, `fsmslog`, and two worked examples.

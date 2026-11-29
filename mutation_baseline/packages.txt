@@ -3,3 +3,5 @@
 # Add a package here with its first tests, then run
 # `./mutation.sh --rebaseline --packages=<it>` to start its ratchet.
 .
+./fsmactor
+./fsmtest

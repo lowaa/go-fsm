@@ -93,7 +93,8 @@ type PingFailed struct {
 }
 
 // Timeout reports that a timer went off. Gen says which arming of it: a timer
-// that was stopped can still deliver, and its Gen is then out of date.
+// that went off just as it was stopped is already in the mailbox, and its Gen
+// is then out of date.
 type Timeout struct {
 	Timer TimerName
 	Gen   int
