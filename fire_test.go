@@ -242,7 +242,7 @@ func TestEffectsComeBackInTheOrderTheyWereProduced(t *testing.T) {
 
 func TestChoicesTryBranchesInOrder(t *testing.T) {
 	s := base()
-	s.States = append(s.States, tstate{ID: "X", Parent: "Root", Type: Choice, Branches: []BranchSpec[string, ev, *tctx]{
+	s.States = append(s.States, tstate{ID: "X", Parent: "Root", Type: Choice, Branches: []BranchSpec[string, ev, *tctx, string]{
 		{When: when(1), To: "A2"},
 		{When: tguard{Name: "positive", Fn: func(_ *tctx, e ev, _ View[string]) bool { return e.n > 0 }}, To: "B"},
 		{To: "A1"},

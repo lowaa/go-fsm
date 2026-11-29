@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
 )
 
 // step is one planned microstep: what it exits and enters, the transitions
@@ -23,6 +24,8 @@ type planned[S, K comparable, E HasKind[K], C, F any] struct {
 	target int // the final target after choices; -1 for internal
 	domain int // -1 is the implicit top
 	exits  []int
+	// branches are the choice branches taken on the way to target, in order.
+	branches []*branch[S, E, C, F]
 }
 
 func (m *Machine[S, K, E, C, F]) microstep(ctx context.Context, ev E, res *Result[E, F]) error {
@@ -142,7 +145,7 @@ func (m *Machine[S, K, E, C, F]) planOne(t *transition[S, K, E, C, F], ev E, vie
 	if target < 0 { // a reenter without To lands on its source
 		target = t.from
 	}
-	p.target = m.resolve(target, ev, view)
+	p.target, p.branches = m.resolve(target, ev, view)
 	p.domain = m.domain(t, p.target)
 	for i, on := range m.active {
 		if on && (p.domain < 0 || m.def.inside(i, p.domain)) {
@@ -152,17 +155,21 @@ func (m *Machine[S, K, E, C, F]) planOne(t *transition[S, K, E, C, F], ev E, vie
 	return p
 }
 
-// resolve follows choices, trying each one's branches in order.
-func (m *Machine[S, K, E, C, F]) resolve(target int, ev E, view View[S]) int {
+// resolve follows choices, trying each one's branches in order, and returns
+// where it lands and the branches it took.
+func (m *Machine[S, K, E, C, F]) resolve(target int, ev E, view View[S]) (int, []*branch[S, E, C, F]) {
+	var path []*branch[S, E, C, F]
 	for m.def.states[target].typ == Choice {
-		for _, br := range m.def.states[target].branches {
-			if !br.when.set() || br.when.Fn(m.ctx, ev, view) {
+		brs := m.def.states[target].branches
+		for i := range brs {
+			if br := &brs[i]; !br.when.set() || br.when.Fn(m.ctx, ev, view) {
 				target = br.to
+				path = append(path, br)
 				break
 			}
 		}
 	}
-	return target
+	return target, path
 }
 
 // domain is the transition's domain, as in SCXML: the source itself for a
@@ -296,13 +303,17 @@ func (m *Machine[S, K, E, C, F]) record(exits []int) map[int][]int {
 func (st *step[S, K, E, C, F]) execute(ctx context.Context, res *Result[E, F]) error {
 	m := st.m
 	work := m.ctx.Clone()
-	out := &outbox[S, K, E, C, F]{config: m.view(m.active)}
+	out := &outbox[S, K, E, C, F]{config: m.view(m.active), def: m.def, exits: st.exits}
 	for _, s := range st.exits {
 		out.run(ctx, m.def.states[s].exit, work, st.ev)
 	}
 	for _, p := range st.trans {
 		out.effects = append(out.effects, p.t.spec.Emit...)
 		out.run(ctx, p.t.spec.Do, work, st.ev)
+		for _, br := range p.branches {
+			out.effects = append(out.effects, br.spec.Emit...)
+			out.run(ctx, br.spec.Do, work, st.ev)
+		}
 	}
 	out.config = m.view(st.next)
 	for _, s := range st.entries {
@@ -313,7 +324,10 @@ func (st *step[S, K, E, C, F]) execute(ctx context.Context, res *Result[E, F]) e
 		from, to = m.snapshot(m.active, m.records), m.snapshot(st.next, st.records)
 	}
 	if m.commit != nil {
-		c := &Commit[S, E, C]{Event: st.ev, From: from, To: to, Before: m.ctx, After: work, Transitions: st.names()}
+		c := &Commit[S, E, C]{
+			Event: st.ev, From: from, To: to, Before: m.ctx, After: work,
+			Transitions: st.names(), Taken: st.taken(), Notes: out.notes,
+		}
 		if err := m.commit(ctx, c); err != nil {
 			return fmt.Errorf("%w: %w", ErrCommit, err)
 		}
@@ -335,16 +349,45 @@ func (st *step[S, K, E, C, F]) names() []string {
 	return out
 }
 
-// outbox is the Out an action gets: a view of the configuration, and where
-// its raised events and effects collect until the commit.
-type outbox[S, K comparable, E HasKind[K], C Cloner[C], F any] struct {
-	*config[S, K, E, C, F]
-	effects []F
-	raised  []E
+func (st *step[S, K, E, C, F]) taken() []Taken[S] {
+	d := st.m.def
+	id := func(i int) S {
+		var zero S
+		if i < 0 {
+			return zero
+		}
+		return d.states[i].id
+	}
+	out := make([]Taken[S], len(st.trans))
+	for i, p := range st.trans {
+		tk := Taken[S]{Name: p.t.name, Region: id(p.t.region), From: id(p.t.from), To: id(p.target)}
+		for _, br := range p.branches {
+			tk.Branches = append(tk.Branches, br.name)
+		}
+		out[i] = tk
+	}
+	return out
 }
 
-func (o *outbox[S, K, E, C, F]) Raise(ev E) { o.raised = append(o.raised, ev) }
-func (o *outbox[S, K, E, C, F]) Emit(f F)   { o.effects = append(o.effects, f) }
+// outbox is the Out an action gets: a view of the configuration, and where
+// its raised events, effects and notes collect until the commit.
+type outbox[S, K comparable, E HasKind[K], C Cloner[C], F any] struct {
+	*config[S, K, E, C, F]
+	def     *Definition[S, K, E, C, F]
+	exits   []int
+	effects []F
+	raised  []E
+	notes   []string
+}
+
+func (o *outbox[S, K, E, C, F]) Raise(ev E)    { o.raised = append(o.raised, ev) }
+func (o *outbox[S, K, E, C, F]) Emit(f F)      { o.effects = append(o.effects, f) }
+func (o *outbox[S, K, E, C, F]) Note(s string) { o.notes = append(o.notes, s) }
+
+func (o *outbox[S, K, E, C, F]) Exited(s S) bool {
+	i, ok := o.def.index[s]
+	return ok && slices.Contains(o.exits, i)
+}
 
 func (o *outbox[S, K, E, C, F]) run(ctx context.Context, actions []Action[S, E, C, F], c C, ev E) {
 	for _, a := range actions {

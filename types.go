@@ -25,12 +25,20 @@ type View[State comparable] interface {
 	Configuration() []State
 }
 
-// Out is an action's View, which can also raise events for its own machine and
-// emit effects for the owner.
+// Out is an action's View, which can also raise events for its own machine,
+// emit effects for the owner, and note details for the commit.
 type Out[State comparable, Event, Effect any] interface {
 	View[State]
 	Raise(ev Event)
 	Emit(f Effect)
+	// Note adds a detail to the microstep's Commit.Notes, for what a
+	// transition's static name can't say, such as an exit code.
+	Note(s string)
+	// Exited reports whether this microstep exits s itself: a composite
+	// whose children change isn't exited. It answers the same in every
+	// action, so an entry action can tell a move from a sibling from a
+	// re-entry.
+	Exited(s State) bool
 }
 
 // Guard is a named, pure predicate. Go has no usable name for a closure, so
@@ -125,19 +133,28 @@ type StateSpec[State comparable, Event, Ctx, Effect any] struct {
 	ID       State
 	Parent   State
 	Type     StateType
-	Initial  State                           // Composite
-	Default  State                           // DeepHistory, ShallowHistory
-	Branches []BranchSpec[State, Event, Ctx] // Choice
+	Initial  State                                   // Composite
+	Default  State                                   // DeepHistory, ShallowHistory
+	Branches []BranchSpec[State, Event, Ctx, Effect] // Choice
 	Entry    []Action[State, Event, Ctx, Effect]
 	Exit     []Action[State, Event, Ctx, Effect]
 	Unused   bool
 }
 
 // BranchSpec is one branch of a choice. A choice's branches are tried in
-// order; the first whose guard passes wins, and the last has no guard.
-type BranchSpec[State comparable, Event, Ctx any] struct {
+// order; the first whose guard passes wins, and the last has no guard. A
+// branch's Do and Emit run after those of the transition that reached the
+// choice.
+type BranchSpec[State comparable, Event, Ctx, Effect any] struct {
+	// Name is optional: it labels the branch in the diagram, the listing and
+	// Commit.Taken, which otherwise call it "Choice --N--> To", N its number
+	// from 1, so two branches to one target differ. It can't contain
+	// a line break.
+	Name string
 	When Guard[State, Event, Ctx]
 	To   State
+	Do   []Action[State, Event, Ctx, Effect]
+	Emit []Effect
 }
 
 // TransitionSpec is one transition, declared on its source state.
@@ -183,6 +200,26 @@ type Commit[State comparable, Event, Ctx any] struct {
 	// Transitions names the microstep's transitions, in the order they ran.
 	// It's empty for Start's initial microstep.
 	Transitions []string
+	// Taken is the same transitions, with where each came from and went.
+	Taken []Taken[State]
+	// Notes are the details the actions added with Out.Note, in the order
+	// they ran.
+	Notes []string
+}
+
+// Taken is one transition of a microstep.
+type Taken[State comparable] struct {
+	Name string
+	// Region is the innermost region, a child of a parallel state, that holds
+	// From, or From itself if it is one. It is the zero value when From isn't
+	// inside a parallel state.
+	Region State
+	From   State
+	// To is where the transition landed after its choices: a history state
+	// stays as it is. It is the zero value for an internal transition.
+	To State
+	// Branches names the choice branches it took, in order.
+	Branches []string
 }
 
 // CommitFunc saves a move. Returning an error aborts the microstep.

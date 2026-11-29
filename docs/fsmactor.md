@@ -54,9 +54,20 @@ type Config[State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.Cloner[Ctx]
     // AfterEvent runs on the actor after each event, once the Runner has had
     // the effects and scoped work has been cancelled, and before the call's
     // default reply: to publish a status others read without queuing, and
-    // to schedule the owner's own work through w. It must not keep v, or
-    // keep or change c.
-    AfterEvent func(ctx context.Context, v fsm.View[State], c Ctx, w *Work[State, Event, Ctx])
+    // to schedule the owner's own work through h.Work, and to log the
+    // event's outcome. It must not keep h.View, or keep or change h.Ctx.
+    AfterEvent func(ctx context.Context, h *Handled[State, Event, Ctx])
+}
+
+// Handled is what AfterEvent is given.
+type Handled[State comparable, Event, Ctx any] struct {
+    Event Event
+    Err   error // the Fire's error; the call's reply, unless Held
+    Held  bool  // Err is a refused commit, and the event is held for a retry
+    Start bool  // after Run started the machine, or found it started: Event is Config.Start
+    View  fsm.View[State]
+    Ctx   Ctx
+    Work  *Work[State, Event, Ctx]
 }
 
 // Run is the actor's loop. It returns when ctx is done or Close is called.
@@ -236,7 +247,7 @@ The design above was silent on these, or, in two places, couldn't be built as wr
 
 **A departure: `Work` and `Runner` take `Ctx`.** `Later`'s `fn` gets the context, so `Work` needs `Ctx` among its type parameters: `Work[State, Event, Ctx]`. A `Runner` is given a `*Work`, so it takes `Ctx` too: `Runner[State, Event, Ctx, Effect]`.
 
-**`AfterEvent`'s place.** It runs after the `Runner` has had the event's effects and scoped work of exited states has been cancelled, as `Publish` did, so it sees work the event started and stopped. It also runs after a refused commit's events are held, which nothing it is given can observe, so the order there is free. And it runs before the call's default reply, so a caller that reads what it published after its `Call` returns sees its own event. An explicit `Replier` is still answered earlier, in step 3, before the `Runner` runs. A caller answered that way may read the status before `AfterEvent` has updated it.
+**`AfterEvent`'s place.** It runs after the `Runner` has had the event's effects and scoped work of exited states has been cancelled, as `Publish` did, so it sees work the event started and stopped. It also runs after a refused commit's events are held, so `Handled.Held` can say so. And it runs before the call's default reply, so a caller that reads what it published after its `Call` returns sees its own event. An explicit `Replier` is still answered earlier, in step 3, before the `Runner` runs. A caller answered that way may read the status before `AfterEvent` has updated it.
 
 **`GoScoped` is for the actor's goroutine.** It is meant for the `Runner`, `AfterEvent` and a `Later`. The actor checks the scopes after each event, after `AfterEvent`, and after each `Later` (and `Inspect`), so scoped work started there for a scope that isn't active is cancelled as soon as they return. Started from any other goroutine, such as from inside `w.Go` work, it is checked only at the actor's next event, `AfterEvent` or `Later`, since the machine can be read only on the actor's goroutine.
 

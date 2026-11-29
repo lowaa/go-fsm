@@ -358,10 +358,15 @@ func (r *fakeRunner) start(f jobFx, w *workT) {
 	}
 }
 
-// status is what AfterEvent copied, for the test to read without queuing.
+// status is what AfterEvent copied, for the test to read without queuing,
+// and what it was told of the event.
 type status struct {
 	config []st
 	log    []string
+	ev     event
+	err    error
+	held   bool
+	start  bool
 }
 
 type reported struct {
@@ -442,9 +447,10 @@ func newRig(t *testing.T, opts ...option) *rig {
 	return r
 }
 
-func (r *rig) afterEvent(ctx context.Context, v fsm.View[st], c *tctx, w *workT) {
+func (r *rig) afterEvent(ctx context.Context, h *Handled[st, event, *tctx]) {
 	r.actorG.Store(goroutineID())
-	s := status{config: v.Configuration(), log: slices.Clone(c.log)}
+	v, c, w := h.View, h.Ctx, h.Work
+	s := status{config: v.Configuration(), log: slices.Clone(c.log), ev: h.Event, err: h.Err, held: h.Held, start: h.Start}
 	r.latestMu.Lock()
 	r.latest = s
 	r.latestMu.Unlock()

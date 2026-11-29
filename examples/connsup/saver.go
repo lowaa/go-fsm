@@ -15,8 +15,6 @@ import (
 // need no lock.
 type saver struct {
 	cfg *Config
-	// report tells the supervisor of a refused move, for its Step.
-	report func(ev Event, err error)
 	// saved is the last status the Store accepted.
 	saved *Status
 	// dirty says the live status hasn't been saved, and armed that a rewrite
@@ -53,7 +51,6 @@ func (s *saver) commit(ctx context.Context, c *fsm.Commit[State, Event, *Context
 		return nil
 	}
 	s.cfg.Logger.Warn("move refused; will retry", "status", st, "err", err)
-	s.report(c.Event, err)
 	return fmt.Errorf("save %v: %w", st, err)
 }
 

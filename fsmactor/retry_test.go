@@ -114,6 +114,9 @@ func TestRefusedDuringClose(t *testing.T) {
 	}
 	res := r.call(context.Background(), callOf(kNote, "a"))
 	require.ErrorIs(t, recv(t, res, "refused call").err, ErrDropped)
+	s := r.next()
+	require.ErrorIs(t, s.err, fsm.ErrCommit)
+	assert.False(t, s.held, "nothing will retry it")
 }
 
 // With no Retry, a refused commit is its call's reply, or OnError's for a

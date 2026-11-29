@@ -1,5 +1,10 @@
 package fsm
 
+import (
+	"fmt"
+	"strings"
+)
+
 func (b *builder[S, K, E, C, F]) compileStates() {
 	for i, n := range b.def.states {
 		b.checkActions(n.entry, n.id)
@@ -92,8 +97,16 @@ func (b *builder[S, K, E, C, F]) compileChoice(n *node[S, E, C, F]) {
 		case j == last && br.When.set():
 			b.fail("choice %v: its last branch has a guard; the last must have none, so the choice is total", n.id)
 		}
+		b.checkActions(br.Do, owner)
+		if strings.ContainsAny(br.Name, "\r\n") {
+			b.fail("choice %v: branch %d's Name has a line break, which would split the diagram and the listing", n.id, j)
+		}
+		name := br.Name
+		if name == "" {
+			name = fmt.Sprintf("%v --%d--> %v", n.id, j+1, br.To)
+		}
 		to := b.lookup(br.To, "branch target", owner)
-		n.branches = append(n.branches, branch[S, E, C]{when: br.When, to: to})
+		n.branches = append(n.branches, branch[S, E, C, F]{spec: &n.spec.Branches[j], when: br.When, to: to, name: name})
 	}
 }
 

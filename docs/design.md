@@ -76,7 +76,8 @@ type Spec[State, Kind comparable, Event HasKind[Kind], Ctx, Effect any] struct {
     Transitions []TransitionSpec[State, Kind, Event, Ctx, Effect]
 }
 // StateSpec: ID, Parent, Type, Initial, Default, Branches, Entry, Exit, Unused.
-// TransitionSpec: From, On, When, Else, Type, To, Do, Emit. BranchSpec: When, To.
+// TransitionSpec: Name, From, On, When, Else, Type, To, Do, Emit.
+// BranchSpec: Name, When, To, Do, Emit.
 
 def, err := fsm.Define(&spec{
     Root: Agent,
@@ -147,6 +148,8 @@ type Out[State comparable, Event, Effect any] interface {
     View[State]
     Raise(ev Event)
     Emit(f Effect)
+    Note(s string)                       // a detail for this microstep's Commit.Notes
+    Exited(s State) bool                 // whether this microstep exits s itself
 }
 
 // Guards and actions are named, so the diagram, the listing and the observer
@@ -172,9 +175,21 @@ type Commit[State comparable, Event, Ctx any] struct {
     Event         Event
     From, To      *Snapshot[State]
     Before, After Ctx
+    Transitions   []string               // the transitions' names, in the order they ran
+    Taken         []Taken[State]         // the same transitions, with where each came from and went
+    Notes         []string               // what the actions noted, in the order they ran
 }
 
-def.Mermaid()                            // a state diagram of the definition
+// Taken is one transition of a microstep.
+type Taken[State comparable] struct {
+    Name     string
+    Region   State                       // the innermost region holding From; zero outside any parallel state
+    From, To State                       // To is after choices; zero for an internal transition
+    Branches []string                    // the names of the choice branches it took, in order
+}
+
+def.Mermaid()                            // a state diagram of the definition, ignores left out
+def.Mermaid(fsm.ShowIgnores())           // with them
 def.Describe()                           // a text listing of every state and transition
 ```
 
@@ -185,7 +200,7 @@ type (
     spec       = fsm.Spec[AgentState, EventKind, AgentEvent, *agentContext, AgentEffect]
     state      = fsm.StateSpec[AgentState, AgentEvent, *agentContext, AgentEffect]
     transition = fsm.TransitionSpec[AgentState, EventKind, AgentEvent, *agentContext, AgentEffect]
-    branch     = fsm.BranchSpec[AgentState, AgentEvent, *agentContext]
+    branch     = fsm.BranchSpec[AgentState, AgentEvent, *agentContext, AgentEffect]
     guard      = fsm.Guard[AgentState, AgentEvent, *agentContext]
     action     = fsm.Action[AgentState, AgentEvent, *agentContext, AgentEffect]
     machine    = fsm.Machine[AgentState, EventKind, AgentEvent, *agentContext, AgentEffect]
@@ -206,7 +221,7 @@ var hasOpenAsk = guard{Name: "has an open ask", Fn: func(c *agentContext, _ Agen
 - the commit sees `From` as an empty snapshot
 - their effects and raised events come back in the result, as from `Fire`
 
-`ev` is only for the entry actions: it's never matched against transitions. If the initial commit fails, nothing has started: `Start` returns `ErrCommit`, and may be called again. Once that commit succeeds, the machine has started, even if a raised event then fails, which comes back in `res.Unprocessed` as from `Fire`. `Fire` before `Start` returns `ErrNotStarted`, and `Start` on a started machine returns `ErrStarted`. After `Start`'s own errors (`ErrCommit` on the initial commit, `ErrStarted`, `ErrReentrant`), `res.Unprocessed` is empty, as `ev` isn't an event to fire. `Restore` returns a machine that has already started.
+`ev` is only for the entry actions: it's never matched against transitions. Its type is still the machine's `Event`, so it has a `Kind`: any kind will do, and none of the transitions needs to use it. A kind kept for it, such as `KindStart`, reads best in logs. If the initial commit fails, nothing has started: `Start` returns `ErrCommit`, and may be called again. Once that commit succeeds, the machine has started, even if a raised event then fails, which comes back in `res.Unprocessed` as from `Fire`. `Fire` before `Start` returns `ErrNotStarted`, and `Start` on a started machine returns `ErrStarted`. After `Start`'s own errors (`ErrCommit` on the initial commit, `ErrStarted`, `ErrReentrant`), `res.Unprocessed` is empty, as `ev` isn't an event to fire. `Restore` returns a machine that has already started.
 
 ## Semantics
 
@@ -275,18 +290,20 @@ The chosen transitions run as one microstep, in this order:
    All of this happens before any action runs, so the actions and the commit see the final target.
 2. **Copy the context.** The actions work on `c.Clone()`, so the current context is untouched until the commit.
 3. **Exit actions,** in exactly the reverse of the order the states would be entered: innermost first, and the last region first, as SCXML exits in reverse document order.
-4. **Transition actions,** in the order the transitions were chosen (region order).
+4. **Transition actions,** in the order the transitions were chosen (region order). A transition that went through choices runs, after its own actions, the actions of each branch it took, in the order it took them.
 5. **Entry actions,** outermost first, depth first, and regions in declaration order: for `P{R1{y1}, R2{x2}}`, that's `P`, `R1`, `y1`, `R2`, `x2`. Exits of the same states run `x2`, `R2`, `y1`, `R1`, `P`.
 6. **Commit.** `OnCommit` runs once per microstep, with a `Commit`: the event, the whole before and after snapshots (configurations and history records), and the context before and after the actions. It runs for every microstep that took a transition, internal ones and a `Reenter` included, as the context may have changed even when the configuration didn't. The hook decides whether there's anything to write by comparing `After` with what it last saved, not with `Before`: the owner may have changed the context between `Fire`s (below), and that change is in both. A microstep of only `Ignore`s ran nothing and doesn't commit.
    - **If the commit fails,** the microstep is aborted: the copy is thrown away, with the effects and raised events the actions produced. The configuration, history records and context are as before it. `Fire` returns `ErrCommit` wrapping the error.
 7. **The move takes effect.** The configuration becomes the target, and the copy becomes the current context.
 8. **Effects** are appended to the result in the order they were produced:
    - the exit actions' effects
-   - then, transition by transition, that transition's static effects (`Emit`) followed by those its actions emitted
+   - then, transition by transition, that transition's static effects (`Emit`) followed by those its actions emitted, then the same for each branch it took
    - then the entry actions' effects
 9. **Raised events.** Events raised by any action join the machine's internal queue. `Fire` then handles each in turn as its own microstep, until the queue is empty, so they're handled before anything the owner fires next.
 
-During exit and transition actions, an action's `out` shows the old configuration; during entry actions it shows the new one, the one the commit is about to save.
+During exit and transition actions, an action's `out` shows the old configuration; during entry actions it shows the new one, the one the commit is about to save. `out.Exited(s)` answers the same in every action: whether this microstep exits `s` itself. A composite whose children change isn't exited. An entry action can tell a real move from a re-entry with it: entering `Working` from `Idle` exits `Idle`, a `Reenter` on `Working` exits `Working`. Nothing is exited by `Start`.
+
+**Notes.** `out.Note(s)` adds a detail to the microstep's `Commit.Notes`, in the order the actions ran, for what a static name can't say: "exit 3", "attached by" a holder. Notes go only to the commit hook, and a refused commit throws them away with the rest of the microstep's work.
 
 **Errors part-way through a chain.** Each microstep that completed stays done: its configuration, history records, context and effects stand, and its effects are returned. The current context is the `After` of the last microstep that committed. The first error ends `Fire`. Every event `Fire` took but didn't finish is returned in `res.Unprocessed`, in order: the one whose microstep failed, or for `ErrLivelock` the raised event past the limit, and every raised event queued behind it. When the error comes before any microstep (`ErrNotStarted`, `ErrReentrant`), that's `ev` itself. The machine's queue is always empty when `Fire` returns, so nothing the owner hasn't seen is handled later. The owner decides what to do with them: fire them again after a failed commit, say, or log them.
 
@@ -320,6 +337,7 @@ A choice is shorthand for guarded transitions: the transition's own guard decide
 
 - **Branches are tried in order,** and the first whose guard passes wins. A choice is declared in one place, as one list, and most choices are priority lists ("an open ask, else a failed turn, else blockers, else a nudge"), so this reads like `if / else if / else`. `Mermaid()` numbers the branches, so the diagram shows the order. This is the one exception to exclusive guards: ordinary transitions are spread across states and levels, so making their order matter would be a trap.
 - **A choice is total.** Its last branch has no guard, so a transition that reaches it always lands somewhere.
+- **Branches can have names, actions and effects,** as UML's junction segments do. A branch's `Do` and `Emit` run after the actions of the transition that reached it (see Executing a microstep), so one transition into a choice does the work of one transition per outcome. Its `Name` labels it in `Mermaid()` and `Describe()`, and the names of the branches taken are in `Commit.Taken`, so the hook records which way the choice went. A branch without a name is named `Choice --N--> To`, `N` its number from 1, so two branches to one target are told apart.
 - **Choices chain, but never in a cycle.** A branch may target another choice or a history state. `Define` rejects any cycle through choices, since guards see the same state all the way round and resolution would never end. A composite's initial child and a history state's `Default` can't be choices: those entries have no transition, so there's nothing for a choice to be shorthand for.
 - **Its guards run before any action.** They see the context and the event as they were before the microstep, not changes made by the transition's own actions, because the target must be known before the actions run. In UML terms that makes it a *junction*: UML's *choice* is evaluated after the transition's actions. A decision that depends on what an action did is made by the action raising an event, and the next microstep deciding.
 
@@ -413,7 +431,7 @@ Exclusive guards can't be checked statically. `ErrAmbiguous` catches them when t
 
 - **`Configuration`, `Is` and `Can`:** for callers and tests.
 - **Names.** Every guard and action has a `Name`, which `Define` requires, because Go has no usable name for a closure: one made by a helper such as `on` reports itself as `on[...].func1`. The diagram, the listing and the observer all show the names. An effect is shown by its type.
-- **`def.Mermaid()`:** draws the definition as a state diagram, with regions as parallel blocks, guards as edge labels, and choice branches numbered in order. slop-bot's docs can embed the agent machine and regenerate it, with a golden test so the diagram can't drift from the code.
+- **`def.Mermaid()`:** draws the definition as a state diagram, with regions as parallel blocks, guards as edge labels, and choice branches numbered in order. It leaves `Ignore` transitions out, as self-loops that say nothing happens: in slop-bot's agent machine they were over half the edges. `Mermaid(fsm.ShowIgnores())` draws them. `Describe()` always lists them. slop-bot's docs can embed the agent machine and regenerate it, with a golden test so the diagram can't drift from the code.
 - **`def.Describe()`:** a text listing of the definition: the state tree, indented, with each state's transitions under it. It's the reading view of the hierarchy for anyone without a diagram renderer, agents included, and it gets a golden test too.
 - **An `Observer`** (`Options.Observer`): called with each microstep that committed, after the commit (its event, the names of its transitions, and the snapshots before and after). An aborted microstep is reported by `Fire`'s error instead. and with each ignored or unhandled event. The caller supplies the logger, as the repo's rule is to inject loggers. go-fsm doesn't log.
 
@@ -421,13 +439,13 @@ Exclusive guards can't be checked statically. `ErrAmbiguous` catches them when t
 
 These come from slop-bot's review of the API before its first version (2026-11-29). Each saves an owner code it would otherwise write for itself. They add to the API and change nothing in it.
 
-- **`Generations[N]`,** a value kept in the context, which hands out and checks generation numbers by name. `Arm(name)` returns a new generation and makes it the current one, `Disarm(name)` leaves none current, and `Current(name, gen)` reports whether `gen` is the current one. Its `Clone()` is deep, and its zero value is ready to use. It's how stale events are recognised:
+- **`Generations[N]`,** a value kept in the context, which hands out and checks generation numbers by name. `Arm(name)` returns a new generation and makes it the current one, `Disarm(name)` leaves none current, `Current(name, gen)` reports whether `gen` is the current one, `Armed(name)` whether there's one at all, and `Gen(name)` what it is. Its `Clone()` is deep, and its zero value is ready to use. It's how stale events are recognised:
   - a timer that fired after it was stopped, or was armed again
   - a harness event from a conversation a runner has replaced
   - the outcome of an effect the machine has since moved past
 
   It marshals to JSON with its counter, so a persisted context keeps the guarantee across a restart, and it has an `Equal` method for comparing contexts. The timer recipe below shows the use. There is no separate timer type: the library can't construct an owner's timer effects, and a generation is all a timer needs from it.
-- **Transition names.** `TransitionSpec.Name` is optional. When set, it names the transition everywhere a transition is named: in `Mermaid()`, `Describe()`, errors, the observer and `Commit.Transitions`. Otherwise it's `From --On--> To`. `Commit.Transitions` lists the names of the microstep's transitions, in the order they ran, so a hook can record a reason with each move.
+- **Transition names.** `TransitionSpec.Name` is optional. When set, it names the transition everywhere a transition is named: in `Mermaid()`, `Describe()`, errors, the observer and `Commit.Transitions`. Otherwise it's `From --On--> To`. `Commit.Transitions` lists the names of the microstep's transitions, in the order they ran, so a hook can record a reason with each move. `Commit.Taken` has the same transitions, each with its region, source, final target and the choice branches it took, for a parallel move whose regions take transitions of the same name.
 - **`def.Complete(snap)`** returns a full snapshot from a partial one. Each region with no active leaf in it gets its initial entry, worked out as `Start` would but with no action run. History records are kept as given, once checked as `Restore` checks them. It errors on a snapshot it can't complete, such as two leaves in one region. `Restore` stays strict: an owner that persists only part of the configuration calls `Complete` first, so filling in is always a visible step.
 - **`def.LeafIn(snap, region)`** returns the active leaf inside `region`, for a hook that persists one region. `ok` is false when there's none, or when there's more than one, because `region` contains parallel states.
 - **`fsmslog`** is an `Observer` that logs to a `*slog.Logger`, with the logger passed in. Each microstep that committed is a line, at info unless `WithLevel` says otherwise: its event kind, transitions, and the leaves before and after. An unhandled event is a line at warn, and an ignored one at debug. `WithAttrs` adds attributes to every line, such as an agent's id.
@@ -441,6 +459,7 @@ Patterns an owner needs, with no machinery of their own.
 - **Facts a guard needs.** Guards are pure, so the owner loads outside facts before `Fire`: into the event, or into `m.Context()`. A fact needed only mid-chain is different. For example, the settling at a turn's end needs the open asks, the blockers and the ticket's status. There, the transition that reaches the decision emits an effect to fetch the facts and enters a state that waits for them. The fetch's outcome is an event carrying the facts, and that event's transition goes to the choice. In slop-bot, the turn region's `Settling` state is that wait.
 - **Time.** Actions have no clock, so an event that needs the time carries it: the owner sets `At time.Time` on the event before firing it, and an action copies it into the context, e.g. the time a state was entered. Tests then set the time too.
 - **Timers.** An entry action arms a generation, `gen := c.Timers.Arm(name)`, and emits `StartTimer{name, after, gen}`. The exit action disarms it and emits `StopTimer{name}`. The owner fires `Timeout{name, gen}` when the timer goes off. The transition on `Timeout` is guarded by `c.Timers.Current(ev.Name, ev.Gen)`, with an `Else` that ignores it. So a timer that fired just as it was stopped, or that was armed again, is dropped. `examples/connsup` is the worked version.
+- **Where a reply goes.** Each action sees the changes of those that ran before it: exits, then transitions and their branches, then entries. A reply or an effect whose value a transition's action works out goes on that transition, or on an entry action, not on the exit of the state being left, which runs first.
 - **Persisting one region.** A hook that stores only one region's leaf reads it with `LeafIn(c.To, region)`. On restart, it rebuilds the snapshot with `Complete`. Under "carry on, save later", the hook returns nil when the write fails, and the owner marks the record dirty and rewrites it later. The hook may keep values it derived, such as the leaf or the fields it meant to write. It must not keep the contexts, as `After` becomes the live one.
 - **Request and reply.** A caller that needs an answer, such as an attach that wants its plan or a reason it was refused, reads it from the result:
   - the effects `Fire` returned
@@ -481,6 +500,9 @@ These are sentinel errors, for checking with `errors.Is`. They wrap details: the
   - **It carries the context** each event leaves, since guards read it: a state reached only once the context has changed (a number dialled in full, a failure count used up) is explored too.
   - **`x.Key`** decides when two contexts count as the same configuration. Without it, the first context to reach a configuration wins. A key over unbounded data is cut off by `x.Limit`.
   - **The result lists the states visited.** `AssertExhaustive` fails for each problem `x.Allow` doesn't accept, and for each state in `x.Reach` never visited, so a test says which states it expects the exploration to cover, and a gap can't pass unnoticed.
+  - **`x.From`** adds seeds, each a snapshot and a context restored as a starting point, for states that are costly to reach by events, such as those a recorded run passed through. With no `x.NewCtx`, only the seeds are explored.
+  - **`x.Invariant`** is checked on every machine the exploration reaches, the seeds' and Start's included, and a failure is a problem wrapping `fsmtest.ErrInvariant`, with the configuration that broke it in `Reached`. Each broken configuration is reported once, by the first event found to reach it. It's the rule a definition must keep in every state, such as "a lease is held only while attached", checked across every path to it.
+  - **`x.Observer`** is given to every machine the exploration makes, to watch each microstep.
 - **A clone check,** `fsmtest.AssertDeepClone(t, c, opts...)`. It walks a context and its `Clone()` together, by reflection, naming the field for any failure. It fails when:
   - **the two aren't deeply equal.** A `Clone` that drops a field would otherwise pass, and the commit would save, and make live, a context missing it.
   - **they share a pointer, slice or map.** A shallow `Clone` would let an aborted microstep's actions reach the live context, and nothing else would catch it.
@@ -607,3 +629,12 @@ From the user, deciding the last open question, 2026-11-29:
     - the context type has a deep `Clone()`, checked in its owner's tests by `fsmtest.AssertDeepClone`
     - the owner reaches the context through `m.Context()` each time
     - the hook runs for internal transitions too, and decides whether to write by comparing `After` with what it last saved
+
+From slop-bot's first real definition (35 states, 222 transitions), 2026-11-29, approved by the user for v0.3.0:
+
+22. **Choice branches have a name, actions and effects** (`BranchSpec` gains the `Effect` type parameter), run after the transition's own. The branches taken are named in the commit.
+23. **The commit says more:** `Commit.Taken`, each transition with its region, source, target and branches, beside `Commit.Transitions`, which stays as it was; and `Commit.Notes`, the details actions add with `out.Note`.
+24. **Actions can ask what the microstep exits,** with `out.Exited(s)`. `Out` gains `Note` and `Exited`, so a hand-written `Out` in an owner's test needs both.
+25. **`Mermaid()` leaves ignores out by default;** `ShowIgnores()` draws them.
+26. **`fsmtest.Exhaust` explores from seeds** restored from snapshots, checks invariants after every event, and passes an observer to its machines. It keys configurations by state index, not by printing them.
+27. **`fsmactor`'s `AfterEvent` gets a `Handled`:** the event and its error beside the view, the context and the `Work`, so the owner can log refused moves.

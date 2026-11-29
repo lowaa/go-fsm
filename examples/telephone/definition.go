@@ -12,7 +12,7 @@ type (
 	spec       = fsm.Spec[State, Kind, Event, *Ctx, Effect]
 	stateSpec  = fsm.StateSpec[State, Event, *Ctx, Effect]
 	transition = fsm.TransitionSpec[State, Kind, Event, *Ctx, Effect]
-	branch     = fsm.BranchSpec[State, Event, *Ctx]
+	branch     = fsm.BranchSpec[State, Event, *Ctx, Effect]
 	guard      = fsm.Guard[State, Event, *Ctx]
 	action     = fsm.Action[State, Event, *Ctx, Effect]
 	view       = fsm.View[State]

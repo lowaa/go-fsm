@@ -55,7 +55,7 @@ func fuzzSpec() *Spec[string, string, ev, *fctx, string] {
 		{ID: "Refining", Parent: "Busy"},
 		{ID: "RH", Parent: "Running", Type: DeepHistory},
 		{ID: "Held", Parent: "Act"},
-		{ID: "X", Parent: "Act", Type: Choice, Branches: []BranchSpec[string, ev, *fctx]{{When: inS2, To: "Working"}, {To: "Idle"}}},
+		{ID: "X", Parent: "Act", Type: Choice, Branches: []BranchSpec[string, ev, *fctx, string]{{When: inS2, To: "Working"}, {To: "Idle"}}},
 		{ID: "Side", Parent: "Main", Type: Composite, Initial: "s1"},
 		{ID: "s1", Parent: "Side"},
 		{ID: "s2", Parent: "Side"},

@@ -1,0 +1,46 @@
+package fsmtest
+
+import (
+	"fmt"
+	"testing"
+
+	"github.com/lowaa/go-fsm"
+	"github.com/stretchr/testify/require"
+)
+
+// ringRegions is a parallel state of `regions` regions, each a ring of `size`
+// states advanced by its own event "rN": size^regions configurations.
+func ringRegions(tb testing.TB, regions, size int) (*tdef, []ev) {
+	tb.Helper()
+	states := []fsm.StateSpec[string, ev, *tctx, string]{
+		{ID: "Root", Type: fsm.Composite, Initial: "P"},
+		{ID: "P", Parent: "Root", Type: fsm.Parallel},
+	}
+	var trs []fsm.TransitionSpec[string, string, ev, *tctx, string]
+	var events []ev
+	for r := range regions {
+		reg := fmt.Sprintf("R%d", r)
+		states = append(states, fsm.StateSpec[string, ev, *tctx, string]{ID: reg, Parent: "P", Type: fsm.Composite, Initial: fmt.Sprintf("s%d_0", r)})
+		event := fmt.Sprintf("r%d", r)
+		events = append(events, ev(event))
+		for i := range size {
+			id := fmt.Sprintf("s%d_%d", r, i)
+			states = append(states, fsm.StateSpec[string, ev, *tctx, string]{ID: id, Parent: reg})
+			trs = append(trs, fsm.TransitionSpec[string, string, ev, *tctx, string]{From: id, On: event, To: fmt.Sprintf("s%d_%d", r, (i+1)%size)})
+		}
+	}
+	def, err := fsm.Define(&fsm.Spec[string, string, ev, *tctx, string]{Root: "Root", States: states, Transitions: trs})
+	require.NoError(tb, err)
+	return def, events
+}
+
+func BenchmarkExhaust(b *testing.B) {
+	def, events := ringRegions(b, 5, 5)
+	b.ReportAllocs()
+	for range b.N {
+		r := Exhaust(def, &Exploration[string, ev, *tctx]{NewCtx: newCtx, Start: ev("start"), Events: events})
+		if len(r.Problems) != 0 {
+			b.Fatal(r.Problems)
+		}
+	}
+}

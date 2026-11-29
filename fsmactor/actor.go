@@ -45,12 +45,34 @@ type Config[State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.Cloner[Ctx]
 	// its effects and scoped work of states exited has been cancelled, and
 	// before the call's default reply, so a caller that reads what it
 	// published sees its own event. It is for the owner to publish a status
-	// others read without queuing, and to schedule its own work through w,
-	// such as a Later. It must not keep v, or keep or change c. It may Post
-	// to the actor, but must not Call or Inspect it, which would wait for
-	// its own goroutine. It doesn't run after a Later, which isn't an event:
-	// a Later that changes what AfterEvent publishes publishes it itself.
-	AfterEvent func(ctx context.Context, v fsm.View[State], c Ctx, w *Work[State, Event, Ctx])
+	// others read without queuing, to log the event's outcome, and to
+	// schedule its own work through h.Work, such as a Later. It must not
+	// keep h or h.View, or keep or change h.Ctx. It may Post to the actor,
+	// but must not Call or Inspect it, which would wait for its own
+	// goroutine. It doesn't run after a Later, which isn't an event: a Later
+	// that changes what AfterEvent publishes publishes it itself.
+	AfterEvent func(ctx context.Context, h *Handled[State, Event, Ctx])
+}
+
+// Handled is what AfterEvent is given: the event the actor handled, how it
+// went, and the machine as it is now.
+type Handled[State comparable, Event, Ctx any] struct {
+	Event Event
+	// Err is the Fire's error, or Start's. Unless Held, it is also the
+	// call's reply, or OnError's for a Post, with one exception: a commit
+	// refused as Close began can't be held, so its call is answered
+	// ErrDropped, and a Post's error goes nowhere.
+	Err error
+	// Held is set when Err is a refused commit and Config.Retry holds the
+	// event to try again, so the error isn't final.
+	Held bool
+	// Start is set for the machine's own start: when Run started the
+	// machine, or found it started already, as a restored machine is. Event
+	// is then Config.Start, and for a restored machine nothing was fired.
+	Start bool
+	View  fsm.View[State]
+	Ctx   Ctx
+	Work  *Work[State, Event, Ctx]
 }
 
 // RetryPolicy is how a refused commit is retried.
@@ -146,13 +168,13 @@ func (a *Actor[S, K, E, C, F]) begin(ctx context.Context) (context.Context, erro
 func (a *Actor[S, K, E, C, F]) start(ctx context.Context) error {
 	res, err := a.m.Start(ctx, a.cfg.Start)
 	if errors.Is(err, fsm.ErrStarted) {
-		a.afterEvent(ctx)
+		a.afterEvent(ctx, &Handled[S, E, C]{Event: a.cfg.Start, Start: true})
 		return nil
 	}
 	if err != nil && len(res.Unprocessed) == 0 {
 		return fmt.Errorf("fsmactor: start the machine: %w", err)
 	}
-	a.settle(ctx, own(a.cfg.Start), res, err)
+	a.settle(ctx, own(a.cfg.Start), res, err, true)
 	return nil
 }
 
@@ -186,7 +208,7 @@ func (a *Actor[S, K, E, C, F]) handle(ctx context.Context, env *envelope[E]) {
 
 func (a *Actor[S, K, E, C, F]) fire(ctx context.Context, env *envelope[E]) {
 	res, err := a.m.Fire(ctx, env.ev)
-	a.settle(ctx, env, res, err)
+	a.settle(ctx, env, res, err, false)
 }
 
 // runBetween runs an Inspect's or a Later's function. One taken as Close
@@ -211,12 +233,12 @@ func (a *Actor[S, K, E, C, F]) runBetween(ctx context.Context, env *envelope[E])
 // run AfterEvent, then give the call its default reply. AfterEvent comes
 // before the reply, so a caller that reads what it published after its Call
 // sees its own event.
-func (a *Actor[S, K, E, C, F]) settle(ctx context.Context, env *envelope[E], res *fsm.Result[E, F], err error) {
+func (a *Actor[S, K, E, C, F]) settle(ctx context.Context, env *envelope[E], res *fsm.Result[E, F], err error, start bool) {
 	a.effects(ctx, res.Effects)
 	a.work.cancelExited(a.m.Is)
-	held := a.hold(env, res, err)
-	a.afterEvent(ctx)
-	if !held {
+	answered, retrying := a.hold(env, res, err)
+	a.afterEvent(ctx, &Handled[S, E, C]{Event: env.ev, Err: err, Held: retrying, Start: start})
+	if !answered {
 		a.answer(env, err)
 	}
 }
@@ -242,13 +264,14 @@ func (a *Actor[S, K, E, C, F]) effects(ctx context.Context, effects []F) {
 	}
 }
 
-// hold is the retry after a refused commit. It reports whether it took the
-// event, which then gets its reply when it finally runs. The call goes with
+// hold is the retry after a refused commit. It reports whether it answered
+// the event, which then gets its reply when it finally runs, and whether it
+// is retrying it. The call goes with
 // the first event held, the one whose microstep was refused: events raised
 // before it had committed, and theirs stand.
-func (a *Actor[S, K, E, C, F]) hold(env *envelope[E], res *fsm.Result[E, F], err error) bool {
+func (a *Actor[S, K, E, C, F]) hold(env *envelope[E], res *fsm.Result[E, F], err error) (answered, retrying bool) {
 	if a.cfg.Retry == nil || !errors.Is(err, fsm.ErrCommit) || len(res.Unprocessed) == 0 {
-		return false
+		return false, false
 	}
 	held := make([]*envelope[E], len(res.Unprocessed))
 	for i, ev := range res.Unprocessed {
@@ -258,10 +281,10 @@ func (a *Actor[S, K, E, C, F]) hold(env *envelope[E], res *fsm.Result[E, F], err
 	if !a.mailbox.hold(held) {
 		// Closed while it ran: nothing more will be taken.
 		a.calls.answer(env.call, nil, ErrDropped)
-		return true
+		return true, false
 	}
 	a.work.later(a.cfg.Retry.After, a.mailbox.release)
-	return true
+	return true, true
 }
 
 // answer gives env's call its default reply, or for a Post its error to
@@ -277,9 +300,10 @@ func (a *Actor[S, K, E, C, F]) answer(env *envelope[E], err error) {
 
 // afterEvent runs AfterEvent, then checks the scopes again: AfterEvent may
 // have started scoped work for a state that isn't active.
-func (a *Actor[S, K, E, C, F]) afterEvent(ctx context.Context) {
+func (a *Actor[S, K, E, C, F]) afterEvent(ctx context.Context, h *Handled[S, E, C]) {
 	if a.cfg.AfterEvent != nil {
-		a.cfg.AfterEvent(ctx, a.m, a.m.Context(), a.work)
+		h.View, h.Ctx, h.Work = a.m, a.m.Context(), a.work
+		a.cfg.AfterEvent(ctx, h)
 		a.work.cancelExited(a.m.Is)
 	}
 }

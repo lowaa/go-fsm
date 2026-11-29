@@ -39,34 +39,16 @@ stateDiagram-v2
             Warble
         }
     }
-    Line --> Line : Routed (ignore)
-    Line --> Line : Busy (ignore)
-    Line --> Line : NoSuchNumber (ignore)
-    Line --> Line : Answered (ignore)
-    Line --> Line : RemoteHangUp (ignore)
-    Line --> Line : Timeout (ignore)
     Idle --> Handset : OffHook
     Idle --> Ringing : Incoming / remember the caller
     Ringing --> Talking : OffHook
     Ringing --> Idle : CallerGone
-    Idle --> Idle : OnHook (ignore)
-    Idle --> Idle : Digit (ignore)
-    Idle --> Idle : CallerGone (ignore)
-    Ringing --> Ringing : OnHook (ignore)
-    Ringing --> Ringing : Digit (ignore)
-    Ringing --> Ringing : Incoming (ignore)
     Handset --> Idle : OnHook
-    Handset --> Handset : OffHook (ignore)
-    Handset --> Handset : Digit (ignore)
-    Handset --> Handset : Incoming (ignore)
-    Handset --> Handset : CallerGone (ignore)
     Talking --> Disconnected : RemoteHangUp
     DialTone --> Dialing : Digit [is a key on the dial] / append the digit
-    DialTone --> DialTone : Digit (ignore) [else]
     DialTone --> Warble : Timeout
     Dialing --> Dispatch : Digit [completes the number] / append the digit
     Dialing --> Dialing : Digit (reenter) [adds to an incomplete number] / append the digit
-    Dialing --> Dialing : Digit (ignore) [else]
     Dialing --> Warble : Timeout
     Connecting --> RingBack : Routed
     Connecting --> BusyTone : Busy

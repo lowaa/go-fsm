@@ -197,7 +197,8 @@ func (pr *probe) config() *config {
 	var laterArmed atomic.Bool
 	cfg := &config{
 		Machine: m, Start: note("start"), Runner: pr.p, Abandoned: quitOnAbandon,
-		AfterEvent: func(_ context.Context, _ fsm.View[st], _ *tctx, w *workT) {
+		AfterEvent: func(_ context.Context, h *Handled[st, event, *tctx]) {
+			w := h.Work
 			pr.actorG.Store(goroutineID())
 			pr.p.checkAlive("AfterEvent")
 			if laterArmed.CompareAndSwap(false, true) {

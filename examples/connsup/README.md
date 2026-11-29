@@ -49,31 +49,18 @@ stateDiagram-v2
         }
     }
     Stopped --> Running : Start / reset failures
-    Stopped --> Stopped : Stop (ignore)
     GaveUp --> Connecting : Start / reset failures
-    Running --> Running : Start (ignore)
     Running --> Stopped : Stop
     Connecting --> Connected : Dialled [attempt is current] / reset failures
     Connecting --> Connecting : Dialled (internal) [else] / close stale connection
     Connecting --> Retry : DialFailed [attempt is current] / record failure
-    Connecting --> Connecting : DialFailed (ignore) [else]
     Connecting --> Retry : Timeout [connect timer is current] / record failure
-    Connecting --> Connecting : Timeout (ignore) [else]
     Waiting --> Connecting : Timeout [backoff timer is current]
-    Waiting --> Waiting : Timeout (ignore) [else]
     Healthy --> Pinging : Timeout [heartbeat timer is current]
-    Healthy --> Healthy : Timeout (ignore) [else]
     Pinging --> Healthy : Pinged [ping is current]
-    Pinging --> Pinging : Pinged (ignore) [else]
     Pinging --> Retry : PingFailed [ping is current] / record failure
-    Pinging --> Pinging : PingFailed (ignore) [else]
     Pinging --> Retry : Timeout [ping-timeout timer is current] / record failure
-    Pinging --> Pinging : Timeout (ignore) [else]
     Root --> Root : Dialled (internal) / close stale connection
-    Root --> Root : DialFailed (ignore)
-    Root --> Root : Pinged (ignore)
-    Root --> Root : PingFailed (ignore)
-    Root --> Root : Timeout (ignore)
     Retry --> GaveUp : 1. attempts used up
     Retry --> Waiting : 2. else
 ```
