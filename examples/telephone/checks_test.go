@@ -23,7 +23,7 @@ func TestContextDeepClone(t *testing.T) {
 func TestEveryEventIsHandledEverywhere(t *testing.T) {
 	def, err := Definition()
 	require.NoError(t, err)
-	fsmtest.AssertExhaustive(t, def, &fsmtest.Exploration[State, Event, *Ctx]{
+	fsmtest.AssertExhaustive(t, def, &fsmtest.Exploration[State, Event, *Ctx, Effect]{
 		NewCtx: func() *Ctx { return &Ctx{} },
 		// The digits dialled so far are in the context, and decide where
 		// the number goes, so they're part of what makes two configurations

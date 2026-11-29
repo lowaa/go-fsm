@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"reflect"
 
 	"github.com/lowaa/go-fsm"
 )
@@ -59,7 +60,7 @@ func New[State, Kind comparable, Event fsm.HasKind[Kind]](logger *slog.Logger, o
 var _ fsm.Observer[int, fsm.HasKind[int]] = (*Observer[int, int, fsm.HasKind[int]])(nil)
 
 // Microstep logs a committed microstep: the event's kind, the transitions
-// taken, and the leaves before and after. from is nil for the initial entry.
+// taken, and the leaves before and after. from is empty for the initial entry.
 func (o *Observer[S, K, E]) Microstep(ev E, transitions []string, from, to *fsm.Snapshot[S]) {
 	o.log(o.level, "fsm microstep", ev,
 		slog.Any("transitions", transitions),
@@ -68,24 +69,46 @@ func (o *Observer[S, K, E]) Microstep(ev E, transitions []string, from, to *fsm.
 	)
 }
 
-// Dropped logs an event no transition took: at Warn when it was unhandled,
-// at Debug when a transition ignored it on purpose.
-func (o *Observer[S, K, E]) Dropped(ev E, unhandled bool) {
+// Dropped logs an event no transition took, with the leaves it was dropped
+// in: at Warn when it was unhandled, at Debug when a transition ignored it
+// on purpose.
+func (o *Observer[S, K, E]) Dropped(ev E, unhandled bool, in *fsm.Snapshot[S]) {
 	if unhandled {
-		o.log(slog.LevelWarn, "fsm unhandled event", ev)
+		o.log(slog.LevelWarn, "fsm unhandled event", ev, slog.Any("in", leaves(in)))
 		return
 	}
-	o.log(slog.LevelDebug, "fsm ignored event", ev)
+	o.log(slog.LevelDebug, "fsm ignored event", ev, slog.Any("in", leaves(in)))
 }
 
 func (o *Observer[S, K, E]) log(level slog.Level, msg string, ev E, attrs ...slog.Attr) {
 	args := make([]any, 0, len(o.attrs)+len(attrs)+1)
-	args = append(args, slog.String("event", fmt.Sprintf("%v", ev.Kind())))
+	args = append(args, slog.String("event", kindOf[K](ev)))
 	for _, a := range attrs {
 		args = append(args, a)
 	}
 	args = append(args, o.attrs...)
 	o.logger.Log(context.Background(), level, msg, args...)
+}
+
+// kindOf is ev's kind, or "none" for a nil event, which Start may be given:
+// a nil interface, or a nil pointer, whose Kind would panic.
+func kindOf[K comparable, E fsm.HasKind[K]](ev E) string {
+	if isNil(ev) {
+		return "none"
+	}
+	return fmt.Sprintf("%v", ev.Kind())
+}
+
+func isNil(v any) bool {
+	if v == nil {
+		return true
+	}
+	switch r := reflect.ValueOf(v); r.Kind() {
+	case reflect.Pointer, reflect.Interface, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan:
+		return r.IsNil()
+	default:
+		return false
+	}
 }
 
 // leaves renders states with %v so the output reads the same in every

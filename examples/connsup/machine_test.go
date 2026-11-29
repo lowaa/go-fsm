@@ -202,7 +202,7 @@ func TestEveryEventIsHandledInEveryConfiguration(t *testing.T) {
 	// number or generation matches the context, so they're derived from it.
 	// The failure count decides between retrying and giving up, so it's part
 	// of the key; the attempt and generations only ever grow, so they aren't.
-	fsmtest.AssertExhaustive(t, NewDefinition(), &fsmtest.Exploration[State, Event, *Context]{
+	fsmtest.AssertExhaustive(t, NewDefinition(), &fsmtest.Exploration[State, Event, *Context, Effect]{
 		NewCtx:    func() *Context { return NewContext(testPolicy) },
 		Key:       func(c *Context) string { return strconv.Itoa(c.Failures) },
 		Start:     Start{},

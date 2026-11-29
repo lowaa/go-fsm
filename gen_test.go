@@ -497,6 +497,7 @@ func (g *generator) raiseAct() gact {
 	return gact{Name: name, Fn: func(ctx context.Context, c *gctx, e ev, o gout) {
 		c.Log = append(c.Log, name+sees(ctx, e, o))
 		o.Raise(ev{kind: kind})
+		o.Note(name) // from entry and exit actions too, which say where they came from differently
 	}}
 }
 

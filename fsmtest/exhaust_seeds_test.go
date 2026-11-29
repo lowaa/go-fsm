@@ -32,17 +32,17 @@ func island(t *testing.T) *tdef {
 
 func TestExhaustSeedsReachWhatStartCannot(t *testing.T) {
 	events := []ev{"go"}
-	r := Exhaust(island(t), &Exploration[string, ev, *tctx]{NewCtx: newCtx, Start: ev("start"), Events: events})
+	r := Exhaust(island(t), &Exploration[string, ev, *tctx, string]{NewCtx: newCtx, Start: ev("start"), Events: events})
 	assert.Equal(t, []string{"A"}, r.Visited)
 
-	r = Exhaust(island(t), &Exploration[string, ev, *tctx]{
+	r = Exhaust(island(t), &Exploration[string, ev, *tctx, string]{
 		NewCtx: newCtx, Start: ev("start"), Events: events, From: []Seed[string, *tctx]{seedAt("Island", 0)},
 	})
 	assert.Equal(t, []string{"A", "Island", "Far"}, r.Visited, "Start's configuration goes first, then the seeds")
 }
 
 func TestExhaustSeedsWithoutNewCtxSkipStart(t *testing.T) {
-	r := Exhaust(raising(t), &Exploration[string, ev, *tctx]{
+	r := Exhaust(raising(t), &Exploration[string, ev, *tctx, string]{
 		Start: ev("start"), Events: abEvents, From: []Seed[string, *tctx]{seedAt("A", 0)},
 	})
 	for _, p := range r.Problems {
@@ -52,7 +52,7 @@ func TestExhaustSeedsWithoutNewCtxSkipStart(t *testing.T) {
 }
 
 func TestExhaustSeedEqualToStartIsExploredOnce(t *testing.T) {
-	x := &Exploration[string, ev, *tctx]{NewCtx: newCtx, Start: ev("start"), Events: abEvents}
+	x := &Exploration[string, ev, *tctx, string]{NewCtx: newCtx, Start: ev("start"), Events: abEvents}
 	want := Exhaust(chain(t), x)
 
 	x.From = []Seed[string, *tctx]{seedAt("A", 0), seedAt("A", 0)}
@@ -63,7 +63,7 @@ func TestExhaustSeedEqualToStartIsExploredOnce(t *testing.T) {
 
 func TestExhaustReportsABadSeed(t *testing.T) {
 	bad := Seed[string, *tctx]{Snapshot: &fsm.Snapshot[string]{Leaves: []string{"Nowhere"}}, Ctx: &tctx{}}
-	r := Exhaust(chain(t), &Exploration[string, ev, *tctx]{
+	r := Exhaust(chain(t), &Exploration[string, ev, *tctx, string]{
 		NewCtx: newCtx, Start: ev("start"), Events: []ev{"a"}, From: []Seed[string, *tctx]{bad, seedAt("B", 0)},
 	})
 	var bads []Problem[string, ev]
@@ -91,7 +91,7 @@ func notReaching(n int) func(fsm.View[string], *tctx) error {
 var errBadCounter = errors.New("bad counter")
 
 func TestExhaustInvariantFailsOnAContextReachedAfterEvents(t *testing.T) {
-	r := Exhaust(counting(t), &Exploration[string, ev, *tctx]{
+	r := Exhaust(counting(t), &Exploration[string, ev, *tctx, string]{
 		NewCtx: newCtx, Start: ev("start"), Events: []ev{"tick", "done"},
 		Key:       func(c *tctx) string { return string(rune('0' + c.N)) },
 		Invariant: notReaching(2),
@@ -114,7 +114,7 @@ func TestExhaustInvariantFailsOnAContextReachedAfterEvents(t *testing.T) {
 func TestExhaustInvariantIsCheckedOnSeenConfigurations(t *testing.T) {
 	// Without a Key, A is explored once with N == 0, so the A that tick
 	// reaches with N == 1 is not queued, but still violates.
-	r := Exhaust(counting(t), &Exploration[string, ev, *tctx]{
+	r := Exhaust(counting(t), &Exploration[string, ev, *tctx, string]{
 		NewCtx: newCtx, Start: ev("start"), Events: []ev{"tick"}, Invariant: notReaching(1),
 	})
 	require.NotEmpty(t, r.Problems)
@@ -122,7 +122,7 @@ func TestExhaustInvariantIsCheckedOnSeenConfigurations(t *testing.T) {
 }
 
 func TestExhaustInvariantIsCheckedOnStartAndSeeds(t *testing.T) {
-	r := Exhaust(chain(t), &Exploration[string, ev, *tctx]{
+	r := Exhaust(chain(t), &Exploration[string, ev, *tctx, string]{
 		NewCtx: func() *tctx { return &tctx{N: 7} }, Start: ev("start"),
 		From:      []Seed[string, *tctx]{seedAt("B", 7), seedAt("C", 1)},
 		Invariant: notReaching(7),
@@ -139,7 +139,7 @@ func TestExhaustInvariantIsCheckedOnStartAndSeeds(t *testing.T) {
 }
 
 func TestExhaustInvariantSeesTheView(t *testing.T) {
-	r := Exhaust(chain(t), &Exploration[string, ev, *tctx]{
+	r := Exhaust(chain(t), &Exploration[string, ev, *tctx, string]{
 		NewCtx: newCtx, Start: ev("start"), Events: []ev{"a"},
 		Invariant: func(v fsm.View[string], _ *tctx) error {
 			if v.Is("B") {
@@ -158,11 +158,11 @@ type microstepLog struct{ events []ev }
 func (l *microstepLog) Microstep(e ev, _ []string, _, _ *fsm.Snapshot[string]) {
 	l.events = append(l.events, e)
 }
-func (l *microstepLog) Dropped(ev, bool) {}
+func (l *microstepLog) Dropped(ev, bool, *fsm.Snapshot[string]) {}
 
 func TestExhaustObserverSeesMicrosteps(t *testing.T) {
 	var log microstepLog
-	Exhaust(chain(t), &Exploration[string, ev, *tctx]{
+	Exhaust(chain(t), &Exploration[string, ev, *tctx, string]{
 		NewCtx: newCtx, Start: ev("start"), Events: []ev{"a"}, Observer: &log,
 	})
 	assert.Contains(t, log.events, ev("a"), "the fired event, on a restored machine")
@@ -170,7 +170,7 @@ func TestExhaustObserverSeesMicrosteps(t *testing.T) {
 
 func TestExhaustObserverSeesNothingFromRestore(t *testing.T) {
 	var log microstepLog
-	r := Exhaust(chain(t), &Exploration[string, ev, *tctx]{
+	r := Exhaust(chain(t), &Exploration[string, ev, *tctx, string]{
 		From: []Seed[string, *tctx]{seedAt("B", 0)}, Observer: &log,
 	})
 	assert.Empty(t, r.Problems)
@@ -181,7 +181,7 @@ func TestExhaustObserverSeesNothingFromRestore(t *testing.T) {
 // A configuration that breaks the invariant is reported once, by what
 // reached it, not again by each event that leaves it broken.
 func TestExhaustReportsABrokenConfigurationOnce(t *testing.T) {
-	r := Exhaust(counting(t), &Exploration[string, ev, *tctx]{
+	r := Exhaust(counting(t), &Exploration[string, ev, *tctx, string]{
 		From: []Seed[string, *tctx]{seedAt("A", 1)}, Events: []ev{"tick", "tick"},
 		Invariant: func(_ fsm.View[string], c *tctx) error {
 			if c.N >= 2 {

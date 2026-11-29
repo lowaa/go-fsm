@@ -273,7 +273,7 @@ func (o *observer) Microstep(Event, []string, *fsm.Snapshot[State], *fsm.Snapsho
 	o.ignored = false
 }
 
-func (o *observer) Dropped(_ Event, unhandled bool) {
+func (o *observer) Dropped(_ Event, unhandled bool, _ *fsm.Snapshot[State]) {
 	o.ignored = !unhandled
 }
 

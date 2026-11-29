@@ -50,7 +50,7 @@ func ticking(t *testing.T) *fsm.Definition[string, string, numbered, *tctx, stri
 
 func TestEventsForDerivesEventsFromTheContext(t *testing.T) {
 	byCount := func(c *tctx) string { return strconv.Itoa(c.N) }
-	fixed := &Exploration[string, numbered, *tctx]{
+	fixed := &Exploration[string, numbered, *tctx, string]{
 		NewCtx: newCtx, Key: byCount, Start: numbered{kind: "start"}, Limit: 50,
 		Events: []numbered{{kind: "tick", n: 0}, {kind: "done"}},
 	}

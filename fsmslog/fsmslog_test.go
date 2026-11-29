@@ -98,6 +98,7 @@ func TestLogsMicrostepsAndDrops(t *testing.T) {
 	assert.Equal(t, "DEBUG", got[1]["level"])
 	assert.Equal(t, "fsm ignored event", got[1]["msg"])
 	assert.Equal(t, "noop", got[1]["event"])
+	assert.Equal(t, []any{"Idle"}, got[1]["in"], "the leaves it was dropped in")
 
 	assert.Equal(t, "INFO", got[2]["level"])
 	assert.Equal(t, "fsm microstep", got[2]["msg"])
@@ -109,6 +110,64 @@ func TestLogsMicrostepsAndDrops(t *testing.T) {
 	assert.Equal(t, "WARN", got[3]["level"])
 	assert.Equal(t, "fsm unhandled event", got[3]["msg"])
 	assert.Equal(t, "unknown", got[3]["event"])
+	assert.Equal(t, []any{"Busy"}, got[3]["in"])
+}
+
+// An event type that is an interface, as most are, may start a machine as
+// nil: the engine never asks its kind, and the log says it had none.
+type anyEvent = fsm.HasKind[kind]
+
+// A pointer event type may start a machine with a nil pointer too.
+type ptrEvent struct{ k kind }
+
+func (e *ptrEvent) Kind() kind { return e.k }
+
+func TestANilPointerStartEvent(t *testing.T) {
+	var buf bytes.Buffer
+	def, err := fsm.Define(&fsm.Spec[state, kind, *ptrEvent, *ctxData, string]{
+		Root: root,
+		States: []fsm.StateSpec[state, *ptrEvent, *ctxData, string]{
+			{ID: root, Type: fsm.Composite, Initial: idle},
+			{ID: idle, Parent: root},
+			{ID: busy, Parent: root},
+		},
+		Transitions: []fsm.TransitionSpec[state, kind, *ptrEvent, *ctxData, string]{{From: idle, On: goKind, To: busy}},
+	})
+	require.NoError(t, err)
+	m := def.New(&ctxData{}, &fsm.Options[state, *ptrEvent]{Observer: fsmslog.New[state, kind, *ptrEvent](logger(&buf))})
+	_, err = m.Start(context.Background(), nil)
+	require.NoError(t, err)
+	_, err = m.Fire(context.Background(), &ptrEvent{goKind})
+	require.NoError(t, err)
+	got := lines(t, &buf)
+	require.Len(t, got, 2)
+	assert.Equal(t, "none", got[0]["event"])
+	assert.Equal(t, "go", got[1]["event"])
+}
+
+func TestANilStartEvent(t *testing.T) {
+	var buf bytes.Buffer
+	def, err := fsm.Define(&fsm.Spec[state, kind, anyEvent, *ctxData, string]{
+		Root: root,
+		States: []fsm.StateSpec[state, anyEvent, *ctxData, string]{
+			{ID: root, Type: fsm.Composite, Initial: idle},
+			{ID: idle, Parent: root, Entry: []fsm.Action[state, anyEvent, *ctxData, string]{{Name: "count", Fn: func(context.Context, *ctxData, anyEvent, fsm.Out[state, anyEvent, string]) {}}}},
+			{ID: busy, Parent: root},
+		},
+		Transitions: []fsm.TransitionSpec[state, kind, anyEvent, *ctxData, string]{{From: idle, On: goKind, To: busy}},
+	})
+	require.NoError(t, err)
+	m := def.New(&ctxData{}, &fsm.Options[state, anyEvent]{Observer: fsmslog.New[state, kind, anyEvent](logger(&buf))})
+	m.OnCommit(func(_ context.Context, c *fsm.Commit[state, anyEvent, *ctxData]) error {
+		assert.Nil(t, c.Event)
+		return nil
+	})
+	_, err = m.Start(context.Background(), nil)
+	require.NoError(t, err)
+	assert.Equal(t, []state{idle}, m.Configuration())
+	got := lines(t, &buf)
+	require.Len(t, got, 1)
+	assert.Equal(t, "none", got[0]["event"])
 }
 
 func TestOptions(t *testing.T) {
