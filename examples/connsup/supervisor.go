@@ -174,10 +174,13 @@ func (s *Supervisor) Status() Status {
 // it started has stopped by then, and every connection is closed.
 func (s *Supervisor) Run(ctx context.Context) error {
 	run, err := s.begin()
-	if !run {
+	if err != nil {
 		return err
 	}
 	defer close(s.finished)
+	if !run {
+		return nil
+	}
 	err = s.actor.Run(ctx)
 	// Run returns once the loop has; the work it tracked may still be
 	// finishing, and may still be adding connections.

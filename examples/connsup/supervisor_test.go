@@ -575,6 +575,11 @@ func TestRunAfterCloseStartsNothing(t *testing.T) {
 	// Nobody reads the mailbox: Start says so rather than wait for it.
 	assert.ErrorIs(t, sup.Start(), fsmactor.ErrClosed)
 	assert.ErrorIs(t, sup.Stop(), fsmactor.ErrClosed)
+
+	// Close again, as an owner's deferred Close would: Run has finished.
+	closed := make(chan struct{})
+	go func() { sup.Close(); close(closed) }()
+	recv(t, closed, "a second Close")
 }
 
 // kindless is an event the definition has no transition for.
