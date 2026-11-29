@@ -83,7 +83,7 @@ func TestTakenNamesTheBranches(t *testing.T) {
 			_, err := m.Fire(context.Background(), ev{kind: "finish", n: tc.n})
 			require.NoError(t, err)
 			require.Len(t, h.commits, 1)
-			assert.Equal(t, []string{"finish"}, h.commits[0].Transitions)
+			assert.Equal(t, []string{"finish"}, takenNames(h.commits[0].Taken))
 			assert.Equal(t, []Taken[string]{{Name: "finish", From: "Idle", To: tc.to, Branches: tc.taken}}, h.commits[0].Taken)
 		})
 	}
@@ -138,7 +138,7 @@ func TestNotesReachTheCommitInTheOrderTheActionsRan(t *testing.T) {
 	fire(t, m, "go")
 	require.Len(t, h.commits, 1)
 	assert.Equal(t, []Note[string]{
-		{Text: "left A"}, {Text: "exit 3", Transition: "A --go--> B"}, {Text: "arrived"},
+		{Text: "left A", Taken: -1}, {Text: "exit 3", Transition: "A --go--> B"}, {Text: "arrived", Taken: -1},
 	}, h.commits[0].Notes)
 	fire(t, m, "back")
 	assert.Empty(t, h.commits[1].Notes, "notes belong to their own microstep")
@@ -155,7 +155,7 @@ func TestNotesSayWhereTheyCameFrom(t *testing.T) {
 	byID("x1").Exit = []tact{noteAct("left x1")}
 	byID("R2").Exit = []tact{noteAct("left R2")}
 	byID("Out").Entry = []tact{noteAct("out")}
-	s.Transitions[0].Do = []tact{noteAct("x1 to y1")}
+	s.Transitions[1].Do = []tact{noteAct("x2 to y2")} // the second of the step's two
 	s.Transitions[2].Do = []tact{noteAct("leaving")}
 	m := start(t, s)
 	h := &recordingHook{}
@@ -164,13 +164,13 @@ func TestNotesSayWhereTheyCameFrom(t *testing.T) {
 	fire(t, m, "leave")
 	require.Len(t, h.commits, 2)
 	assert.Equal(t, []Note[string]{
-		{Text: "left x1", Region: "R1"},
-		{Text: "x1 to y1", Region: "R1", Transition: "x1 --a--> y1"},
+		{Text: "left x1", Region: "R1", Taken: -1},
+		{Text: "x2 to y2", Region: "R2", Transition: "x2 --a--> y2", Taken: 1},
 	}, h.commits[0].Notes)
 	assert.Equal(t, []Note[string]{
-		{Text: "left R2", Region: "R2"}, // a region is its own region
+		{Text: "left R2", Region: "R2", Taken: -1}, // a region is its own region
 		{Text: "leaving", Transition: "P --leave--> Out"},
-		{Text: "out"},
+		{Text: "out", Taken: -1},
 	}, h.commits[1].Notes)
 }
 

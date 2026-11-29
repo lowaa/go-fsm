@@ -17,6 +17,7 @@ type step[S, K comparable, E HasKind[K], C Cloner[C], F any] struct {
 	entries []int // in entry order: document order
 	next    []bool
 	records map[int][]int
+	start   bool // Start's initial microstep
 }
 
 type planned[S, K comparable, E HasKind[K], C, F any] struct {
@@ -35,7 +36,7 @@ func (m *Machine[S, K, E, C, F]) microstep(ctx context.Context, ev E, res *Resul
 	}
 	if len(sel) == 0 {
 		if m.obs != nil {
-			m.obs.Dropped(ev, true, m.Snapshot())
+			m.obs.Dropped(&Drop[S, E]{Event: ev, Unhandled: true, In: m.Snapshot()})
 		}
 		return fmt.Errorf("%w: event kind %v in %v", ErrUnhandled, ev.Kind(), m.Configuration())
 	}
@@ -45,7 +46,7 @@ func (m *Machine[S, K, E, C, F]) microstep(ctx context.Context, ev E, res *Resul
 	}
 	if st == nil { // only ignores
 		if m.obs != nil {
-			m.obs.Dropped(ev, false, m.Snapshot())
+			m.obs.Dropped(&Drop[S, E]{Event: ev, In: m.Snapshot()})
 		}
 		return nil
 	}
@@ -308,8 +309,8 @@ func (st *step[S, K, E, C, F]) execute(ctx context.Context, res *Result[E, F]) e
 		out.state, out.trans = s, nil
 		out.run(ctx, m.def.states[s].exit, work, st.ev)
 	}
-	for _, p := range st.trans {
-		out.trans = p.t
+	for i, p := range st.trans {
+		out.trans, out.taken = p.t, i
 		out.effects = append(out.effects, p.t.spec.Emit...)
 		out.run(ctx, p.t.spec.Do, work, st.ev)
 		for _, br := range p.branches {
@@ -322,33 +323,29 @@ func (st *step[S, K, E, C, F]) execute(ctx context.Context, res *Result[E, F]) e
 		out.state, out.trans = s, nil
 		out.run(ctx, m.def.states[s].entry, work, st.ev)
 	}
-	records := m.records
+	var move *Microstep[S, E]
+	if m.commit != nil || m.obs != nil {
+		move = &Microstep[S, E]{
+			Event: st.ev, Start: st.start, From: m.snapshot(m.active, m.records), To: m.snapshot(st.next, st.records),
+			Taken: st.taken(), Notes: out.notes,
+		}
+	}
 	if m.commit != nil {
-		c := &Commit[S, E, C]{
-			Event: st.ev, From: m.snapshot(m.active, m.records), To: m.snapshot(st.next, st.records), Before: m.ctx, After: work,
-			Transitions: st.names(), Taken: st.taken(), Notes: out.notes,
+		c := &Commit[S, E, C]{Microstep: *move, Before: m.ctx, After: work}
+		if m.obs != nil {
+			c.Microstep = *move.clone() // the hook's own, which it may change
 		}
 		if err := m.commit(ctx, c); err != nil {
 			return fmt.Errorf("%w: %w", ErrCommit, err)
 		}
 	}
-	from := m.active
 	m.active, m.records, m.ctx = st.next, st.records, work
 	res.Effects = append(res.Effects, out.effects...)
 	m.queue = append(m.queue, out.raised...)
 	if m.obs != nil {
-		// Snapshots of its own, as the hook may have changed the commit's.
-		m.obs.Microstep(st.ev, st.names(), m.snapshot(from, records), m.snapshot(st.next, st.records))
+		m.obs.Microstep(move)
 	}
 	return nil
-}
-
-func (st *step[S, K, E, C, F]) names() []string {
-	out := make([]string, len(st.trans))
-	for i, p := range st.trans {
-		out[i] = p.t.name
-	}
-	return out
 }
 
 func (st *step[S, K, E, C, F]) taken() []Taken[S] {
@@ -381,19 +378,20 @@ type outbox[S, K comparable, E HasKind[K], C Cloner[C], F any] struct {
 	raised  []E
 	notes   []Note[S]
 	// state is the state whose entry or exit actions are running, when trans
-	// is nil; trans is the transition whose actions, or whose branches', are.
-	// They say where a note came from.
+	// is nil; trans is the transition whose actions, or whose branches', are,
+	// and taken its index in the step. They say where a note came from.
 	state int
 	trans *transition[S, K, E, C, F]
+	taken int
 }
 
 func (o *outbox[S, K, E, C, F]) Raise(ev E) { o.raised = append(o.raised, ev) }
 func (o *outbox[S, K, E, C, F]) Emit(f F)   { o.effects = append(o.effects, f) }
 func (o *outbox[S, K, E, C, F]) Note(s string) {
-	n := Note[S]{Text: s}
+	n := Note[S]{Text: s, Taken: -1}
 	var region int
 	if o.trans != nil {
-		n.Transition, region = o.trans.name, o.trans.region
+		n.Transition, n.Taken, region = o.trans.name, o.taken, o.trans.region
 	} else {
 		region = o.def.regionOf(o.state)
 	}

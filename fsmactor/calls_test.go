@@ -144,7 +144,7 @@ func TestDurableIsNotWithdrawn(t *testing.T) {
 	r.block()
 
 	ctx, cancel := context.WithCancel(context.Background())
-	r.post(note("durable post"), Durable())
+	r.post(note("durable post")) // a Post is never withdrawn anyway
 	res := r.call(ctx, callOf(kNote, "durable call"), Durable())
 	cancel()
 	got := recv(t, res, "abandoned durable call")

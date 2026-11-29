@@ -195,7 +195,7 @@ func TestOptions(t *testing.T) {
 func TestNilSnapshotLogsNoLeaves(t *testing.T) {
 	var buf bytes.Buffer
 	o := fsmslog.New[state, kind, event](logger(&buf))
-	o.Microstep(event{goKind}, nil, nil, nil)
+	o.Microstep(&fsm.Microstep[state, event]{Event: event{goKind}})
 	got := lines(t, &buf)
 	require.Len(t, got, 1)
 	assert.Nil(t, got[0]["from"])
@@ -203,4 +203,40 @@ func TestNilSnapshotLogsNoLeaves(t *testing.T) {
 
 func TestNewNeedsALogger(t *testing.T) {
 	assert.PanicsWithValue(t, "fsmslog: New needs a logger", func() { fsmslog.New[state, kind, event](nil) })
+}
+
+// Notes are logged with their microstep, and nothing is formatted, or
+// logged, when the level is off.
+func TestNotesAndLevels(t *testing.T) {
+	var buf bytes.Buffer
+	o := fsmslog.New[state, kind, event](logger(&buf))
+	o.Microstep(&fsm.Microstep[state, event]{Event: event{goKind}, Notes: []fsm.Note[state]{{Text: "exit 3"}, {Text: "held by x"}}})
+	got := lines(t, &buf)
+	require.Len(t, got, 1)
+	assert.Equal(t, []any{"exit 3", "held by x"}, got[0]["notes"])
+
+	buf.Reset()
+	quiet := fsmslog.New[state, kind, event](slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelError})))
+	quiet.Microstep(&fsm.Microstep[state, event]{Event: event{goKind}})
+	quiet.Dropped(&fsm.Drop[state, event]{Event: event{xKind}, Unhandled: true})
+	quiet.Dropped(&fsm.Drop[state, event]{Event: event{noKind}})
+	assert.Empty(t, buf.String())
+}
+
+// countingEvent counts the calls to Kind, which formatting a line makes.
+type countingEvent struct{ calls *int }
+
+func (e countingEvent) Kind() kind { *e.calls++; return goKind }
+
+// With its level off, the observer formats nothing at all.
+func TestALevelOffFormatsNothing(t *testing.T) {
+	calls := 0
+	ev := countingEvent{&calls}
+	var buf bytes.Buffer
+	o := fsmslog.New[state, kind, countingEvent](slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelError})))
+	o.Microstep(&fsm.Microstep[state, countingEvent]{Event: ev})
+	o.Dropped(&fsm.Drop[state, countingEvent]{Event: ev, Unhandled: true})
+	o.Dropped(&fsm.Drop[state, countingEvent]{Event: ev})
+	assert.Zero(t, calls)
+	assert.Empty(t, buf.String())
 }

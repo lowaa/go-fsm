@@ -87,10 +87,10 @@ func TestExhaustObserverWithWorkers(t *testing.T) {
 // test shows Exhaust serialises its calls.
 type countingObserver struct{ microsteps int }
 
-func (o *countingObserver) Microstep(ev, []string, *fsm.Snapshot[string], *fsm.Snapshot[string]) {
+func (o *countingObserver) Microstep(*fsm.Microstep[string, ev]) {
 	o.microsteps++
 }
-func (o *countingObserver) Dropped(ev, bool, *fsm.Snapshot[string]) {}
+func (o *countingObserver) Dropped(*fsm.Drop[string, ev]) {}
 
 // Key, EventsFor and Invariant are called on the calling goroutine, so they
 // needn't be safe for concurrent use either.

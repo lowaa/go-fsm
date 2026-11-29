@@ -3,6 +3,7 @@ package fsm
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -156,14 +157,23 @@ type recordingObserver struct {
 	in      map[string][]string // the leaves each kind was dropped in
 }
 
-func (o *recordingObserver) Microstep(_ ev, transitions []string, _, _ *Snapshot[string]) {
-	o.steps = append(o.steps, transitions)
+func (o *recordingObserver) Microstep(m *Microstep[string, ev]) {
+	o.steps = append(o.steps, takenNames(m.Taken))
 }
-func (o *recordingObserver) Dropped(e ev, unhandled bool, in *Snapshot[string]) {
-	o.dropped[e.kind] = unhandled
+func (o *recordingObserver) Dropped(d *Drop[string, ev]) {
+	o.dropped[d.Event.kind] = d.Unhandled
 	if o.in != nil {
-		o.in[e.kind] = in.Leaves
+		o.in[d.Event.kind] = d.In.Leaves
 	}
+}
+
+// takenNames is what Commit.Transitions was.
+func takenNames(taken []Taken[string]) []string {
+	out := make([]string, len(taken))
+	for i, tk := range taken {
+		out[i] = tk.Name
+	}
+	return out
 }
 
 func TestTheObserverSeesCommittedMicrosteps(t *testing.T) {
@@ -197,4 +207,74 @@ func TestTheHookAndTheObserverDontShareSnapshots(t *testing.T) {
 	assert.Equal(t, []string{"A"}, obs.from[1].Leaves)
 	assert.Equal(t, []string{"B"}, obs.to[1].Leaves)
 	assert.Equal(t, []string{"B"}, m.Configuration())
+}
+
+// changingObserver records what it's told, then changes it, which mustn't
+// reach the observers told after it.
+type changingObserver struct {
+	steps   []string
+	dropped []string
+}
+
+func (o *changingObserver) Microstep(m *Microstep[string, ev]) {
+	o.steps = append(o.steps, fmt.Sprintf("%v %v %v", m.Start, m.From.Leaves, takenNames(m.Taken)))
+	m.To.Leaves[0], m.Start = "changed", !m.Start
+	if len(m.Taken) > 0 {
+		m.Taken[0].Name = "changed"
+	}
+}
+
+func (o *changingObserver) Dropped(d *Drop[string, ev]) {
+	o.dropped = append(o.dropped, fmt.Sprintf("%s %v %v", d.Event.kind, d.Unhandled, d.In.Leaves))
+	d.In.Leaves[0] = "changed"
+}
+
+// Observers tells each in turn, nil ones left out, each a copy of its own.
+func TestObserversTellsEach(t *testing.T) {
+	a, b := &changingObserver{}, &changingObserver{}
+	m := define(t, counter()).New(&tctx{}, &Options[string, ev]{Observer: Observers[string, ev](a, nil, b)})
+	_, err := m.Start(context.Background(), ev{kind: "start"})
+	require.NoError(t, err)
+	fire(t, m, "go")
+	_, _ = m.Fire(context.Background(), ev{kind: "nobody"})
+	want := []string{"true [] []", "false [A] [A --go--> B]"}
+	assert.Equal(t, want, a.steps)
+	assert.Equal(t, want, b.steps, "unchanged by a")
+	assert.Equal(t, []string{"nobody true [B]"}, a.dropped)
+	assert.Equal(t, a.dropped, b.dropped)
+	assert.Equal(t, []string{"B"}, m.Configuration())
+}
+
+// A copy of a move shares nothing with it, down to the branches, notes and
+// history records.
+func TestAMicrostepsCopySharesNothing(t *testing.T) {
+	orig := &Microstep[string, ev]{
+		Event: ev{kind: "go"},
+		From:  &Snapshot[string]{Leaves: []string{"A"}, History: map[string][]string{"P": {"x"}}},
+		To:    &Snapshot[string]{Leaves: []string{"B"}, History: map[string][]string{"P": {"y"}}},
+		Taken: []Taken[string]{{Name: "t", Branches: []string{"b1"}}},
+		Notes: []Note[string]{{Text: "n", Taken: 0}},
+	}
+	want := &Microstep[string, ev]{
+		Event: ev{kind: "go"},
+		From:  &Snapshot[string]{Leaves: []string{"A"}, History: map[string][]string{"P": {"x"}}},
+		To:    &Snapshot[string]{Leaves: []string{"B"}, History: map[string][]string{"P": {"y"}}},
+		Taken: []Taken[string]{{Name: "t", Branches: []string{"b1"}}},
+		Notes: []Note[string]{{Text: "n", Taken: 0}},
+	}
+	c := orig.clone()
+	assert.Equal(t, want, c)
+	c.From.Leaves[0], c.To.Leaves[0] = "x", "x"
+	c.From.History["P"][0], c.To.History["Q"] = "changed", []string{"x"}
+	c.Taken[0].Name, c.Taken[0].Branches[0] = "x", "x"
+	c.Notes[0].Text = "x"
+	assert.Equal(t, want, orig)
+	assert.Nil(t, (*Snapshot[string])(nil).clone())
+}
+
+func TestObserversOfNothingIsNoObserver(t *testing.T) {
+	assert.Nil(t, Observers[string, ev]())
+	assert.Nil(t, Observers[string, ev](nil, nil))
+	one := &snapObserver{}
+	assert.Same(t, one, Observers[string, ev](nil, one))
 }

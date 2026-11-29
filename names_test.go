@@ -45,9 +45,11 @@ func TestATransitionNameIsWhatTheObserverAndCommitSee(t *testing.T) {
 
 	assert.Equal(t, [][]string{{}, {"dispatch"}, {"B --back--> A"}}, obs.steps)
 	require.Len(t, h.commits, 3)
-	assert.Empty(t, h.commits[0].Transitions, "Start's initial microstep has none")
-	assert.Equal(t, []string{"dispatch"}, h.commits[1].Transitions)
-	assert.Equal(t, []string{"B --back--> A"}, h.commits[2].Transitions, "an unnamed one keeps its default")
+	assert.Empty(t, h.commits[0].Taken, "Start's initial microstep has none")
+	assert.True(t, h.commits[0].Start, "and says it's Start's")
+	assert.False(t, h.commits[1].Start)
+	assert.Equal(t, []string{"dispatch"}, takenNames(h.commits[1].Taken))
+	assert.Equal(t, []string{"B --back--> A"}, takenNames(h.commits[2].Taken), "an unnamed one keeps its default")
 }
 
 func TestCommitTransitionsAreInTheOrderTheyRan(t *testing.T) {
@@ -56,7 +58,7 @@ func TestCommitTransitionsAreInTheOrderTheyRan(t *testing.T) {
 	m.OnCommit(h.commit)
 	fire(t, m, "a")
 	require.Len(t, h.commits, 1)
-	assert.Equal(t, []string{"x1 --a--> y1", "x2 --a--> y2"}, h.commits[0].Transitions)
+	assert.Equal(t, []string{"x1 --a--> y1", "x2 --a--> y2"}, takenNames(h.commits[0].Taken))
 }
 
 func TestATransitionNameIsInTheDiagramAndTheListing(t *testing.T) {

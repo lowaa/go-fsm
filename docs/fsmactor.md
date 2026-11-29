@@ -76,7 +76,7 @@ func (a *Actor[...]) Run(ctx context.Context) error
 
 // Post queues ev. It fails with ErrClosed after Close. Its ctx bounds only
 // the queuing: once Post returns nil, the event is never withdrawn.
-func (a *Actor[...]) Post(ctx context.Context, ev Event, opts ...PostOption) error
+func (a *Actor[...]) Post(ctx context.Context, ev Event) error
 
 // Call queues the event make builds from the call's ID, and waits for its
 // reply. ctx bounds the wait: done before the actor begins the event, the
@@ -200,7 +200,7 @@ The `Runner` runs on the actor's goroutine, so effects are handled in the order 
 
 ### Durable events
 
-`Call(..., Durable())` marks a call's event as durable. Its caller giving up doesn't withdraw it. (A `Post`'s event is never withdrawn, so `Durable` changes nothing there.) Use it for an event whose cause is already stored: in slop-bot, a `Tell` whose message is already in the database. `Close` still answers a queued durable event with `ErrDropped`. **That is safe only because the owner replays it from its store on restart:** the store, not the actor, is what remembers it. An event that isn't stored somewhere shouldn't be marked durable.
+`Call(..., Durable())` marks a call's event as durable. Its caller giving up doesn't withdraw it. (A `Post`'s event is never withdrawn, which is why `Post` takes no options.) Use it for an event whose cause is already stored: in slop-bot, a `Tell` whose message is already in the database. `Close` still answers a queued durable event with `ErrDropped`. **That is safe only because the owner replays it from its store on restart:** the store, not the actor, is what remembers it. An event that isn't stored somewhere shouldn't be marked durable.
 
 ### Work, scope and Close
 
@@ -337,7 +337,7 @@ The review also added these, all now in the design:
 - `Publish`
 
 From the independent review of fsmactor, 2026-11-29:
-- **`Post`'s ctx bounds only the queuing.** Once `Post` returns nil, its event is never withdrawn; a `ctx` already done makes `Post` return its error and queue nothing. Withdrawal is for `Call`, whose caller is waiting. Otherwise an HTTP handler passing its request's `ctx` to `Post` would have its event silently dropped once the handler returned. `Durable` matters only for `Call` now.
+- **`Post`'s ctx bounds only the queuing.** Once `Post` returns nil, its event is never withdrawn; a `ctx` already done makes `Post` return its error and queue nothing. Withdrawal is for `Call`, whose caller is waiting. Otherwise an HTTP handler passing its request's `ctx` to `Post` would have its event silently dropped once the handler returned. So `Durable` is for `Call` only, and `Post` takes no options.
 
 - **`Stop()`, a shutdown that doesn't wait.** It begins the shutdown, as `Close` does, and returns at once; `Close(ctx)` is `Stop` and then the wait. It is safe from the `Runner`, `AfterEvent`, a `Later` and tracked work, where `Close` would wait for its own goroutine, so it is the way to shut down from inside: on a fatal error, say.
 

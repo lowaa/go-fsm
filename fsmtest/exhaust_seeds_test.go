@@ -155,10 +155,10 @@ func TestExhaustInvariantSeesTheView(t *testing.T) {
 
 type microstepLog struct{ events []ev }
 
-func (l *microstepLog) Microstep(e ev, _ []string, _, _ *fsm.Snapshot[string]) {
-	l.events = append(l.events, e)
+func (l *microstepLog) Microstep(m *fsm.Microstep[string, ev]) {
+	l.events = append(l.events, m.Event)
 }
-func (l *microstepLog) Dropped(ev, bool, *fsm.Snapshot[string]) {}
+func (l *microstepLog) Dropped(*fsm.Drop[string, ev]) {}
 
 func TestExhaustObserverSeesMicrosteps(t *testing.T) {
 	var log microstepLog
