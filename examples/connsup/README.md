@@ -84,7 +84,7 @@ stateDiagram-v2
 ```go
 sup := connsup.New(&connsup.Config{Addr: "example.com:443", Dialer: dialer})
 go func() { _ = sup.Run(ctx) }()
-if err := sup.Start(); err != nil { // only after Close
+if err := sup.Start(); err != nil { // only once it has stopped
     return err
 }
 // ...

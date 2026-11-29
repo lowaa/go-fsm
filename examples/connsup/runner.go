@@ -85,16 +85,17 @@ func (r *runner) ping(ctx context.Context, f Ping) (Event, bool) {
 	return Pinged{Seq: f.Seq}, true
 }
 
-// closeConn takes the connection at once, so nothing more uses it, but
-// closes it only once any ping on it has returned: leaving Connected leaves
-// Pinging too, and its cancelled ping may still be finishing.
+// closeConn closes the connection only once any ping on it has returned:
+// leaving Connected leaves Pinging too, and its cancelled ping may still be
+// finishing. It stays in the map until then, so if Close comes first and
+// the cleanup never runs (Work starts nothing after Close), close still
+// finds it. The machine never pings an attempt it has left, so nothing uses
+// it meanwhile.
 func (r *runner) closeConn(f CloseConn, w *work) {
-	conn, ok := r.take(f.Attempt)
-	if !ok {
-		return
-	}
 	w.AfterScope(Pinging, func(context.Context) (Event, bool) {
-		r.closeLogged(f.Attempt, f.Reason, conn)
+		if conn, ok := r.take(f.Attempt); ok {
+			r.closeLogged(f.Attempt, f.Reason, conn)
+		}
 		return nil, false
 	})
 }

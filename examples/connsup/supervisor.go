@@ -154,7 +154,8 @@ func New(cfg *Config) *Supervisor {
 }
 
 // Start asks the supervisor to connect. It returns once the event is queued,
-// and fails only after Close.
+// and fails only once the supervisor has stopped: after Close, or once Run
+// has ended.
 func (s *Supervisor) Start() error { return s.post(Start{}) }
 
 // Stop asks the supervisor to disconnect.
@@ -173,37 +174,38 @@ func (s *Supervisor) Status() Status {
 // when the machine fails in a way that no retry mends. Either way everything
 // it started has stopped by then, and every connection is closed.
 func (s *Supervisor) Run(ctx context.Context) error {
-	ctx, err := s.begin(ctx)
-	if err != nil {
+	run, err := s.begin()
+	if !run {
 		return err
 	}
 	defer close(s.finished)
+	ctx, s.stop = context.WithCancel(ctx)
 	defer s.stop()
 	err = s.actor.Run(ctx)
 	// Run returns once the loop has; the work it tracked may still be
 	// finishing, and may still be adding connections.
 	<-s.actor.Done()
 	s.runner.close()
-	return s.outcome(err)
+	return s.outcome(ctx, err)
 }
 
-// begin claims the one Run, and gives it a context the actor can end it by.
-func (s *Supervisor) begin(ctx context.Context) (context.Context, error) {
+// begin claims the one Run, and reports whether it may start: not after
+// Close. Close and begin share a lock, so either Close waits for this Run,
+// or this Run starts nothing.
+func (s *Supervisor) begin() (run bool, err error) {
 	s.lifeMu.Lock()
 	defer s.lifeMu.Unlock()
 	if s.ran {
-		return nil, ErrRunTwice
+		return false, ErrRunTwice
 	}
 	s.ran = true
-	ctx, s.stop = context.WithCancel(ctx) // #nosec G118 -- Run calls s.stop on its way out
-	return ctx, nil
+	return !s.closed, nil
 }
 
 // outcome is Run's error: the failure that ended it, if there was one;
-// nothing after Close, even if Close interrupted the machine's start. The
-// actor's own Run returns nil only after Close, and ctx.Err() when ctx is
-// done.
-func (s *Supervisor) outcome(err error) error {
+// nothing after Close, even if Close interrupted the machine's start; and
+// ctx.Err() itself when ctx ended it.
+func (s *Supervisor) outcome(ctx context.Context, err error) error {
 	s.lifeMu.Lock()
 	closed := s.closed
 	s.lifeMu.Unlock()
@@ -212,6 +214,8 @@ func (s *Supervisor) outcome(err error) error {
 		return s.fatal
 	case closed || err == nil:
 		return nil
+	case ctx.Err() != nil && errors.Is(err, ctx.Err()):
+		return ctx.Err()
 	}
 	return fmt.Errorf("connsup: %w", err)
 }

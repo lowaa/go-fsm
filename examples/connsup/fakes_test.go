@@ -296,18 +296,32 @@ func newRig(t *testing.T, withStore bool) *rig {
 
 func newRigSaving(t *testing.T, withStore bool, saving Saving) *rig {
 	t.Helper()
+	var store *fakeStore
+	if withStore {
+		store = newFakeStore()
+	}
+	r := newRigWith(t, func(c *Config) {
+		c.Saving = saving
+		if store != nil {
+			c.Store = store
+		}
+	})
+	r.store = store
+	return r
+}
+
+// newRigWith is the rig with its config changed by with, before New.
+func newRigWith(t *testing.T, with func(*Config)) *rig {
+	t.Helper()
 	r := &rig{
 		t: t, clock: &fakeClock{}, dialer: newFakeDialer(),
 		steps: make(chan Step, 256), done: make(chan error, 1),
 	}
 	cfg := &Config{
 		Addr: "example:1", Dialer: r.dialer, Clock: r.clock, Policy: testPolicy,
-		CommitRetry: testRetry, Saving: saving, Processed: func(s Step) { r.steps <- s },
+		CommitRetry: testRetry, Processed: func(s Step) { r.steps <- s },
 	}
-	if withStore {
-		r.store = newFakeStore()
-		cfg.Store = r.store
-	}
+	with(cfg)
 	r.sup = New(cfg)
 	ctx, cancel := context.WithCancel(context.Background())
 	r.cancel = cancel

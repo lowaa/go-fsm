@@ -3,6 +3,7 @@ package connsup
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -342,6 +343,40 @@ func TestCloseLeavesNothingRunning(t *testing.T) {
 	r.nextDial()
 
 	r.sup.Close()
+	r.shutDown(nil)
+}
+
+// closingStore holds a save of the Stopped status, once armed, until the
+// actor's context is cancelled: so the Stop that leaves Connected is still in
+// hand when Close begins.
+type closingStore struct {
+	armed   atomic.Bool
+	entered chan struct{}
+}
+
+func (s *closingStore) Save(ctx context.Context, st Status) error {
+	if st.Phase == PhaseStopped && s.armed.Load() {
+		close(s.entered)
+		<-ctx.Done()
+	}
+	return nil
+}
+
+// Close can come while the actor is handling an event that leaves Connected.
+// The event finishes, but no cleanup starts after Close, so the connection
+// must still be closed by Run on its way out.
+func TestCloseWhileLeavingConnectedClosesTheConnection(t *testing.T) {
+	store := &closingStore{entered: make(chan struct{})}
+	r := newRigWith(t, func(c *Config) { c.Store = store })
+	conn := r.connect()
+
+	store.armed.Store(true)
+	r.stop()
+	recv(t, store.entered, "the Stop's save")
+	closed := make(chan struct{})
+	go func() { r.sup.Close(); close(closed) }()
+	r.closed(conn)
+	recv(t, closed, "Close")
 	r.shutDown(nil)
 }
 

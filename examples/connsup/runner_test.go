@@ -16,7 +16,7 @@ type errConn struct{ fakeConn }
 func (*errConn) Close() error { return errBoom }
 
 // The runner's corners the scenarios don't reach: a ping for a connection
-// that's gone, a close of one that's gone, and a close that fails.
+// that's gone, and a close that fails.
 func TestRunnerCorners(t *testing.T) {
 	var logs bytes.Buffer
 	cfg := (&Config{Dialer: newFakeDialer(), Logger: slog.New(slog.NewTextHandler(&logs, nil))}).withDefaults()
@@ -25,8 +25,6 @@ func TestRunnerCorners(t *testing.T) {
 	ev, ok := r.ping(context.Background(), Ping{Seq: 1, Attempt: 9})
 	assert.True(t, ok)
 	assert.Equal(t, PingFailed{Seq: 1, Err: errNoConn}, ev)
-
-	r.closeConn(CloseConn{Attempt: 9, Reason: "gone"}, nil) // nothing to close, so no work
 
 	r.conns[1] = &errConn{}
 	r.close()
