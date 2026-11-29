@@ -117,7 +117,7 @@ func (w *Work[State, Event, Ctx]) After(d time.Duration, ev Event)
 // between events: the owner's own work, which never reaches the machine. It
 // isn't an event: no Fire, no replies, no AfterEvent. fn gets the current
 // view and context, read-only, and w to schedule more. The timer is tracked
-// and stopped at Close, and fn never runs after Close.
+// and stopped at Close, and fn never begins after Close.
 func (w *Work[State, Event, Ctx]) Later(d time.Duration, fn func(ctx context.Context, v fsm.View[State], c Ctx, w *Work[State, Event, Ctx]))
 
 // Reply answers a call. An effect value implementing Replier is routed to the
@@ -181,7 +181,7 @@ The `Runner` runs on the actor's goroutine, so effects are handled in the order 
 
 ### The owner's own work
 
-`AfterEvent` also gets the `Work`, so the owner can schedule its own work after an event. `w.Later(d, fn)` is a timer on the actor's clock whose `fn` runs on the actor's goroutine, between events, rather than on a goroutine of its own, and posts nothing to the machine. Example: slop-bot's "carry on, save later" commit hook fails a write, returns nil and marks the record dirty; `AfterEvent` sees it dirty and arms a `Later`, which rewrites it and, if that fails too, arms another with a longer backoff. Running on the actor keeps the rewrite ordered with the commit hook's own writes, with no lock between them, and keeps it out of the definition. `Later` and `Inspect` share one mechanism: something run on the actor between events.
+`AfterEvent` also gets the `Work`, so the owner can schedule its own work after an event. `w.Later(d, fn)` is a timer on the actor's clock whose `fn` runs on the actor's goroutine, between events, rather than on a goroutine of its own, and posts nothing to the machine. Example: slop-bot's "carry on, save later" commit hook fails a write, returns nil and marks the record dirty; `AfterEvent` sees it dirty and, unless a rewrite is already armed, arms a `Later`, which rewrites it and, if that fails too, arms another with a longer backoff. A `Later` can't be cancelled, so the owner keeps an "armed" flag, or every event while the record is dirty would start another chain. Both run on the actor's goroutine, so the flag needs no lock. Neither may `Call` or `Inspect` the actor, which would wait for its own goroutine; `Post` is fine. Running on the actor keeps the rewrite ordered with the commit hook's own writes, with no lock between them, and keeps it out of the definition. `Later` and `Inspect` share one mechanism: something run on the actor between events.
 
 ### The mailbox
 
@@ -225,7 +225,7 @@ The design above was silent on these, or, in two places, couldn't be built as wr
 
 **A departure: `Work` and `Runner` take `Ctx`.** `Later`'s `fn` gets the context, so `Work` needs `Ctx` among its type parameters: `Work[State, Event, Ctx]`. A `Runner` is given a `*Work`, so it takes `Ctx` too: `Runner[State, Event, Ctx, Effect]`.
 
-**`AfterEvent`'s place.** It runs after the `Runner` has had the event's effects and scoped work of exited states has been cancelled, as `Publish` did, so it sees work the event started and stopped. It also runs after a refused commit's events are held, so it sees them held. And it runs before the call's default reply, so a caller that reads what it published after its `Call` returns sees its own event. An explicit `Replier` is still answered earlier, in step 3, before the `Runner` runs. A caller answered that way may read the status before `AfterEvent` has updated it.
+**`AfterEvent`'s place.** It runs after the `Runner` has had the event's effects and scoped work of exited states has been cancelled, as `Publish` did, so it sees work the event started and stopped. It also runs after a refused commit's events are held, which nothing it is given can observe, so the order there is free. And it runs before the call's default reply, so a caller that reads what it published after its `Call` returns sees its own event. An explicit `Replier` is still answered earlier, in step 3, before the `Runner` runs. A caller answered that way may read the status before `AfterEvent` has updated it.
 
 **`Later`**
 - **It queues like an event,** at the back of the mailbox when it falls due, so it runs after the event in hand and before events posted after it fell due. It waits behind events held for a retry, as `Inspect` does. It isn't refused for room in a bounded mailbox, being the actor's own.
@@ -247,14 +247,14 @@ The design above was silent on these, or, in two places, couldn't be built as wr
 
 **The mailbox**
 - **The bound applies to the owner only:** `Post`, `Call` and `Inspect`. The actor's own events are never refused for room: refusing a work outcome would leave the machine waiting for an outcome that never comes. They're bounded anyway, by the work in flight.
-- **The bound counts everything queued:** held events, `Inspect`s, and withdrawn events the actor hasn't skipped yet.
+- **The bound counts everything queued:** held events, `Inspect`s, the actor's own events and due `Later`s, and withdrawn events the actor hasn't skipped yet.
 - **The hold is the mailbox's.** The refused events go back at its front, and it stops handing out events until the retry timer releases it. So `Inspect` waits behind held events too, and `Close` drops them with the rest.
 
 **Work and timers**
 - **`AfterScope` waits for the work `GoScoped` started for its scope before the call,** not for later work: the cleanup of one visit to a state doesn't wait for the next. Its `fn` runs under the actor's context, not the scope's.
 - **The work's outcome is posted before it counts as returned,** so the cleanup's event always follows the work's.
 - **Cleanup that is owed still runs.** An `AfterScope` registered before `Close` runs once the work returns, with its context done, and `Done` waits for it. Its event is dropped.
-- **After `Close`, `Work` starts nothing:** `Go`, `GoScoped`, `AfterScope` and `After` do nothing.
+- **After `Close`, `Work` starts nothing:** `Go`, `GoScoped`, `AfterScope`, `After` and `Later` do nothing.
 - **A timer whose `Stop` lost the race** against its call posts nothing after `Close`, and `Done` waits for a call that had begun.
 - **`Clock`** is `AfterFunc(d, f) Timer`, with `Timer` an interface with `Stop() bool`, as `time.AfterFunc` returns. `AfterFunc` must not call `f` before it returns.
 

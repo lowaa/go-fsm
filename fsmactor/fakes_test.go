@@ -497,6 +497,14 @@ func (r *rig) checkClean() {
 	}
 }
 
+// close is Close with failAfter as its bound, so a regression that leaves
+// something running fails the test instead of hanging it.
+func (r *rig) close() error {
+	ctx, cancel := context.WithTimeout(context.Background(), failAfter)
+	defer cancel()
+	return r.a.Close(ctx)
+}
+
 // failAfter bounds every wait in these tests. It's never what a test
 // synchronises on, which is always a channel: it only turns a broken
 // scenario, whose awaited message never comes, into a failure, not a hang.

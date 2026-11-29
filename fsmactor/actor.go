@@ -46,7 +46,9 @@ type Config[State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.Cloner[Ctx]
 	// before the call's default reply, so a caller that reads what it
 	// published sees its own event. It is for the owner to publish a status
 	// others read without queuing, and to schedule its own work through w,
-	// such as a Later. It must not keep v, or keep or change c.
+	// such as a Later. It must not keep v, or keep or change c. It may Post
+	// to the actor, but must not Call or Inspect it, which would wait for
+	// its own goroutine.
 	AfterEvent func(ctx context.Context, v fsm.View[State], c Ctx, w *Work[State, Event, Ctx])
 }
 
@@ -204,7 +206,7 @@ func (a *Actor[S, K, E, C, F]) runBetween(ctx context.Context, env *envelope[E])
 // scoped work of states that were exited, hold a refused commit's events,
 // run AfterEvent, then give the call its default reply. AfterEvent comes
 // before the reply, so a caller that reads what it published after its Call
-// sees its own event, and after the hold, so it sees a refused event held.
+// sees its own event.
 func (a *Actor[S, K, E, C, F]) settle(ctx context.Context, env *envelope[E], res *fsm.Result[E, F], err error) {
 	a.effects(ctx, res.Effects)
 	a.work.cancelExited(a.m.Is)

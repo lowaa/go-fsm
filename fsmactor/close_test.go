@@ -23,7 +23,7 @@ func (r *rig) afterClose() {
 
 func TestCloseBeforeRun(t *testing.T) {
 	r := newRig(t)
-	require.NoError(t, r.a.Close(context.Background()))
+	require.NoError(t, r.close())
 	recv(t, r.a.Done(), "Done")
 	r.afterClose()
 
@@ -35,12 +35,12 @@ func TestCloseBeforeRun(t *testing.T) {
 
 func TestCloseWhileIdle(t *testing.T) {
 	r := newRig(t).run()
-	require.NoError(t, r.a.Close(context.Background()))
+	require.NoError(t, r.close())
 	require.NoError(t, recv(t, r.runDone, "end of Run"))
 	r.ran = false
 	recv(t, r.a.Done(), "Done")
 	r.afterClose()
-	require.NoError(t, r.a.Close(context.Background()), "Close twice")
+	require.NoError(t, r.close(), "Close twice")
 }
 
 // Close answers queued events at once; the event being handled finishes, and
@@ -54,7 +54,7 @@ func TestCloseWhileHandling(t *testing.T) {
 	inspected := r.inspect(context.Background(), func(fsm.View[st], *tctx) {})
 
 	closed := make(chan error, 1)
-	go func() { closed <- r.a.Close(context.Background()) }()
+	go func() { closed <- r.close() }()
 	require.ErrorIs(t, recv(t, queued, "dropped call").err, ErrDropped)
 	require.ErrorIs(t, recv(t, inspected, "dropped Inspect"), ErrDropped)
 	none(t, closed, "Close before the handling ends")
@@ -72,7 +72,7 @@ func TestCloseWithWorkInFlight(t *testing.T) {
 	r.post(event{k: kSpawn, job: "work"})
 	j := r.nextJob("work")
 
-	require.NoError(t, r.a.Close(context.Background()))
+	require.NoError(t, r.close())
 	recv(t, j.ctx.Done(), "work cancelled")
 	recv(t, j.returned, "work returned")
 	r.afterClose()
@@ -83,7 +83,7 @@ func TestCloseAnswersDeferredCalls(t *testing.T) {
 	res := r.call(context.Background(), callOf(kBegin, ""))
 	r.next()
 
-	require.NoError(t, r.a.Close(context.Background()))
+	require.NoError(t, r.close())
 	require.ErrorIs(t, recv(t, res, "dropped deferred call").err, ErrDropped)
 	r.afterClose()
 }
@@ -135,7 +135,7 @@ func TestConcurrentClose(t *testing.T) {
 	r := newRig(t).run()
 	errs := make(chan error, 4)
 	for range 4 {
-		go func() { errs <- r.a.Close(context.Background()) }()
+		go func() { errs <- r.close() }()
 	}
 	for range 4 {
 		require.NoError(t, recv(t, errs, "Close"))

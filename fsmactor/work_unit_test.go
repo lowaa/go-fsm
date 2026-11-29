@@ -90,3 +90,21 @@ func TestTimerCallsAndClose(t *testing.T) {
 	recv(t, b.w.done, "done")
 	assert.Zero(t, b.w.count())
 }
+
+// Scoped work that exits through runtime.Goexit, as a failing assertion in
+// test work does, still counts as returned, so its cleanup isn't stranded.
+func TestScopedWorkExitingByGoexit(t *testing.T) {
+	b := newBareWork(t, func(event) {})
+	b.w.GoScoped(busy, func(context.Context) (event, bool) {
+		runtime.Goexit()
+		return event{}, false
+	})
+	started := make(chan struct{})
+	b.w.AfterScope(busy, func(context.Context) (event, bool) {
+		close(started)
+		return event{}, false
+	})
+	recv(t, started, "cleanup")
+	b.close()
+	recv(t, b.w.done, "done")
+}

@@ -119,7 +119,7 @@ func TestTimers(t *testing.T) {
 	// its Stop lost the race, posts nothing.
 	r.post(event{k: kArm, d: time.Second, arg: "b"})
 	r.next()
-	require.NoError(t, r.a.Close(context.Background()))
+	require.NoError(t, r.close())
 	assert.Empty(t, r.clock.Pending())
 	r.clock.Last().Deliver()
 	r.clock.Advance(time.Minute)
@@ -129,7 +129,7 @@ func TestTimers(t *testing.T) {
 // Nothing starts once the actor is closed.
 func TestWorkAfterClose(t *testing.T) {
 	r := newRig(t).run()
-	require.NoError(t, r.a.Close(context.Background()))
+	require.NoError(t, r.close())
 	w := r.a.work
 	ran := func(context.Context) (event, bool) {
 		t.Error("work ran after Close")

@@ -96,7 +96,7 @@ func TestCloseWhileHeld(t *testing.T) {
 	r.next()
 	behind := r.call(context.Background(), callOf(kNote, "b"))
 
-	require.NoError(t, r.a.Close(context.Background()))
+	require.NoError(t, r.close())
 	require.ErrorIs(t, recv(t, refused, "refused call").err, ErrDropped)
 	require.ErrorIs(t, recv(t, behind, "held call").err, ErrDropped)
 	assert.Empty(t, r.clock.Pending())

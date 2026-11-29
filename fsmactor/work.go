@@ -130,7 +130,8 @@ func (w *Work[S, E, C]) After(d time.Duration, ev E) {
 // current view and context, which it must not keep or change, and w, to
 // schedule more, such as a longer backoff. The timer is tracked and stopped at
 // Close, and fn never begins after Close. It queues like an event, so it waits
-// behind events held for a retry.
+// behind events held for a retry. Like AfterEvent, fn may Post to the actor,
+// but must not Call or Inspect it, which would wait for its own goroutine.
 func (w *Work[S, E, C]) Later(d time.Duration, fn func(ctx context.Context, v fsm.View[S], c C, w *Work[S, E, C])) {
 	w.later(d, func() {
 		w.between(func(ctx context.Context, v fsm.View[S], c C) { fn(ctx, v, c, w) })
@@ -168,14 +169,14 @@ func (w *Work[S, E, C]) fire(key uint64) bool {
 
 func (w *Work[S, E, C]) run(ctx context.Context, fn func(context.Context) (E, bool), after func()) {
 	defer w.exit()
-	ev, ok := fn(ctx)
-	// The outcome is posted before the job counts as returned, so an
-	// AfterScope's event always follows the work's.
-	if ok {
-		w.post(ev)
-	}
 	if after != nil {
-		after()
+		// Deferred, so a scoped job counts as returned even if fn exits
+		// through runtime.Goexit. It still runs after the outcome is posted,
+		// so an AfterScope's event always follows the work's.
+		defer after()
+	}
+	if ev, ok := fn(ctx); ok {
+		w.post(ev)
 	}
 }
 

@@ -92,7 +92,9 @@ func TestLaterRunsOnTheActorBetweenEvents(t *testing.T) {
 }
 
 // A Later never runs after Close: not one still armed, not one whose Stop
-// lost the race, and not one queued behind the event in hand.
+// lost the race, and not one queued behind the event in hand, which Close
+// drops with the mailbox. (The loop taking one just as Close cancels the
+// actor's context is a narrower window, which no test stages.)
 func TestLaterNeverAfterClose(t *testing.T) {
 	r := newRig(t).run()
 	ran := make(chan struct{}, 4)
@@ -137,7 +139,7 @@ func TestLaterBackoffStopsAtClose(t *testing.T) {
 	}
 	assert.Equal(t, []time.Duration{8 * time.Second}, r.clock.Pending())
 
-	require.NoError(t, r.a.Close(context.Background()))
+	require.NoError(t, r.close())
 	assert.Empty(t, r.clock.Pending())
 	r.clock.Advance(time.Hour)
 	none(t, tries, "try after Close")
