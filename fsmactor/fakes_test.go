@@ -373,8 +373,11 @@ type reported struct {
 // is published on published, so the test always knows where the actor is
 // without waiting for time to pass.
 type rig struct {
-	t         *testing.T
-	a         *actorT
+	t *testing.T
+	a *actorT
+	// randomIDs keeps the actor's random CallIDs. Otherwise they start at 1,
+	// so a test can name them.
+	randomIDs bool
 	clock     *fakeClock
 	runner    *fakeRunner
 	store     *fakeStore
@@ -431,6 +434,9 @@ func newRig(t *testing.T, opts ...option) *rig {
 		cfg.Machine = m
 	}
 	r.a = New(cfg)
+	if !r.randomIDs {
+		r.a.calls.last = 0
+	}
 	r.runner.actor = r.a
 	t.Cleanup(r.checkClean)
 	return r

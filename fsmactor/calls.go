@@ -1,9 +1,16 @@
 package fsmactor
 
-import "sync"
+import (
+	"crypto/rand"
+	"encoding/binary"
+	"sync"
+)
 
 // CallID names a call, so the event it builds carries it, and a later
-// microstep can answer it. The zero CallID is never a call's.
+// microstep can answer it. The zero CallID is never a call's. Each actor
+// starts its ids at a random point, so an id saved in a context by an earlier
+// actor, before a restart, never names a call of this one: its stale reply is
+// discarded rather than reaching an unrelated caller.
 type CallID uint64
 
 // Replier is an effect that answers a call. The actor routes it to the caller
@@ -48,13 +55,27 @@ type calls struct {
 }
 
 func newCalls(abandon func(CallID)) *calls {
-	return &calls{open: map[CallID]*openCall{}, abandon: abandon}
+	return &calls{open: map[CallID]*openCall{}, abandon: abandon, last: randomCallID()}
+}
+
+// randomCallID is where an actor's ids start. 64 random bits make a clash
+// with an earlier actor's ids, which run on from their own start, vanishingly
+// unlikely.
+func randomCallID() CallID {
+	var b [8]byte
+	// crypto/rand.Read never fails: it panics if the system's source can't
+	// be read.
+	_, _ = rand.Read(b[:])
+	return CallID(binary.LittleEndian.Uint64(b[:]))
 }
 
 func (c *calls) add() (CallID, <-chan reply) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.last++
+	if c.last == 0 { // the zero CallID is no call's
+		c.last++
+	}
 	oc := &openCall{replies: make(chan reply, 1)}
 	c.open[c.last] = oc
 	return c.last, oc.replies

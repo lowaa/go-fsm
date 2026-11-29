@@ -233,6 +233,7 @@ The design above was silent on these, or, in two places, couldn't be built as wr
 - **It never begins after `Close`.** `Close` stops its timer. A call that lost the race to `Stop` posts nothing. One already queued is dropped with the mailbox, and one taken as `Close` cancels the actor's context is dropped instead of run. One running when `Close` is called finishes, as the event in hand does.
 
 **Calls and replies**
+- **A `CallID` from a previous actor never matches.** Each actor starts its ids at a random 64-bit value (from `crypto/rand`), not at 1. An owner keeps a deferred call's id in the context, and the commit hook saves it, so after a restart a restored context can still name a call of the old actor. With ids that restarted at 1, a reply the machine then sends for it would reach an unrelated caller of the new actor; now it names no call, and is discarded.
 - **The routing is two passes** over the result's effects: every `Replier` and `Deferrer` first, then the rest to the `Runner`. A value that is both is a `Replier`. A `Deferrer` naming an unknown or answered call is ignored. A reply in the same `Fire` as its deferral answers the call.
 - **A durable call whose caller gives up while it's still queued** gets `ErrAbandoned`, not `ErrWithdrawn`: it will run. If it later defers, the actor posts its `Abandoned` event then.
 - **`ErrWithdrawn` and `ErrAbandoned` wrap `ctx.Err()`,** so `errors.Is(err, context.DeadlineExceeded)` works too.

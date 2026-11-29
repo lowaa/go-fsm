@@ -35,6 +35,47 @@ func TestCallExplicitReply(t *testing.T) {
 	assert.Zero(t, r.openCalls(), "answered calls are forgotten")
 }
 
+// A context restored from the store can still name a call of the actor
+// before a restart. That id must never name a call of the new actor, or the
+// stale deferred reply would reach an unrelated caller.
+func TestRestoredCallIDDoesntMisrouteAReply(t *testing.T) {
+	r := newRig(t, func(r *rig, cfg *config, _ *tctx) {
+		r.randomIDs = true
+		saved := &tctx{pending: 1} // the dead caller's id, saved by the commit hook
+		m, err := definition(t).Restore(saved, &fsm.Snapshot[st]{Leaves: []st{busy}}, nil)
+		require.NoError(t, err)
+		m.OnCommit(r.store.commit)
+		cfg.Machine = m
+	}).run()
+	r.block()
+	r.post(event{k: kFinish, arg: "stale reply for the old caller"})
+	res := r.call(context.Background(), callOf(kAsk, "new"))
+	r.unblock()
+	assert.Equal(t, "re:new", recv(t, res, "the new call's reply").value)
+}
+
+// Two actors' ids don't run in step, as they would from a fixed start.
+func TestCallIDsStartAtRandom(t *testing.T) {
+	a, b := newCalls(nil), newCalls(nil)
+	ida, _ := a.add()
+	idb, _ := b.add()
+	assert.NotEqual(t, ida, idb)
+	assert.NotZero(t, ida)
+	c := newCalls(nil)
+	c.last = ^CallID(0)
+	id, _ := c.add()
+	assert.Equal(t, CallID(1), id, "the ids wrap past zero")
+}
+
+// A caller giving up after its call was answered takes the answer.
+func TestGiveUpAfterTheAnswer(t *testing.T) {
+	c := newCalls(nil)
+	id, replies := c.add()
+	c.answer(id, "v", nil)
+	assert.False(t, c.giveUp(id), "the answer came first")
+	assert.Equal(t, "v", (<-replies).value)
+}
+
 func TestReplyForUnknownCallIsDiscarded(t *testing.T) {
 	r := newRig(t).run()
 	r.post(event{k: kAsk, id: 999, arg: "nobody"})
