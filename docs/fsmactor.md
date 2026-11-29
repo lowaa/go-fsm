@@ -73,6 +73,10 @@ func (a *Actor[...]) Call(ctx context.Context, make func(id CallID) Event, opts 
 
 func Durable() PostOption
 
+// CallAs is Call with the reply's value as a T: the zero T for a reply with
+// no value, and ErrReplyType, naming both types, for a value of another.
+func CallAs[T any, ...](ctx context.Context, a *Actor[...], make func(id CallID) Event, opts ...PostOption) (T, error)
+
 // Inspect runs fn on the actor's goroutine, between events: for tests and
 // rare queries (AfterEvent is for status). fn must not keep or change c.
 func (a *Actor[...]) Inspect(ctx context.Context, fn func(v fsm.View[State], c Ctx)) error
@@ -303,5 +307,7 @@ From the independent review of fsmactor, 2026-11-29:
 - **`Post`'s ctx bounds only the queuing.** Once `Post` returns nil, its event is never withdrawn; a `ctx` already done makes `Post` return its error and queue nothing. Withdrawal is for `Call`, whose caller is waiting. Otherwise an HTTP handler passing its request's `ctx` to `Post` would have its event silently dropped once the handler returned. `Durable` matters only for `Call` now.
 
 - **`Stop()`, a shutdown that doesn't wait.** It begins the shutdown, as `Close` does, and returns at once; `Close(ctx)` is `Stop` and then the wait. It is safe from the `Runner`, `AfterEvent`, a `Later` and tracked work, where `Close` would wait for its own goroutine, so it is the way to shut down from inside: on a fatal error, say.
+
+- **`CallAs[T]`,** a generic helper over `Call` that type-asserts the reply's value, so a caller needn't, and gets `ErrReplyType`, naming both types, on a mismatch rather than a panic or a silent zero. A reply with no value, such as the default one, is `T`'s zero value. `T` is the one type argument to give; the rest are inferred from the actor.
 
 From slop-bot's adoption draft, 2026-11-29: after an event, the owner had nowhere to schedule its own work. Publish got no `Work`, the commit hook can't emit, and `w.After` posts to the machine, so a "carry on, save later" rewrite after a backoff would have had to be modelled in the definition. So `Config.Publish` became `Config.AfterEvent`, which also gets the `Work`, and `w.Later` was added: an owner-side timer whose function runs on the actor's goroutine between events, and posts nothing to the machine.

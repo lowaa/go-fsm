@@ -3,6 +3,7 @@ package fsmactor
 import (
 	"context"
 	"fmt"
+	"reflect"
 
 	"github.com/lowaa/go-fsm"
 )
@@ -55,6 +56,26 @@ func (a *Actor[S, K, E, C, F]) Call(ctx context.Context, build func(id CallID) E
 		return nil, err
 	}
 	return q.wait(ctx)
+}
+
+// CallAs is Call, with the reply's value as a T: a Replier's value of the
+// type asked for, or T's zero value for a reply with none, such as the
+// default reply. A value of another type is ErrReplyType, naming both
+// types, rather than a panic or a silent zero. T is the one type argument
+// to give: CallAs[Plan](ctx, a, build).
+func CallAs[T any, State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.Cloner[Ctx], Effect any](
+	ctx context.Context, a *Actor[State, Kind, Event, Ctx, Effect], build func(id CallID) Event, opts ...PostOption,
+) (T, error) {
+	var zero T
+	v, err := a.Call(ctx, build, opts...)
+	if err != nil || v == nil {
+		return zero, err
+	}
+	t, ok := v.(T)
+	if !ok {
+		return zero, fmt.Errorf("%w: %T, not %v", ErrReplyType, v, reflect.TypeFor[T]())
+	}
+	return t, nil
 }
 
 // queuedCall is a call whose event is in the mailbox.

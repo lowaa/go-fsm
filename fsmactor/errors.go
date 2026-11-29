@@ -22,5 +22,9 @@ var (
 	// goroutine the actor started had returned. Done says when they have.
 	ErrCloseTimeout = errors.New("fsmactor: close timed out")
 
+	// ErrReplyType is CallAs's error when a reply's value isn't of the type
+	// asked for.
+	ErrReplyType = errors.New("fsmactor: reply of the wrong type")
+
 	errRunTwice = errors.New("fsmactor: Run called twice")
 )

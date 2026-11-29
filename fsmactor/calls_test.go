@@ -2,6 +2,7 @@ package fsmactor
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -280,4 +281,30 @@ func TestDeferralAfterClose(t *testing.T) {
 	defer cancel()
 	_, err := r.a.Call(ctx, callOf(kBegin, "close"))
 	require.ErrorIs(t, err, ErrDropped)
+}
+
+// CallAs types the reply: the value asked for, the zero value for a reply
+// with none, an error passed through, and a clear error for another type.
+func TestCallAs(t *testing.T) {
+	r := newRig(t).run()
+	ctx := context.Background()
+
+	got, err := CallAs[string](ctx, r.a, callOf(kAsk, "x"))
+	require.NoError(t, err)
+	assert.Equal(t, "re:x", got)
+
+	n, err := CallAs[int](ctx, r.a, callOf(kNote, "a"))
+	require.NoError(t, err, "the default reply has no value")
+	assert.Zero(t, n)
+
+	_, err = CallAs[string](ctx, r.a, callOf(kAsk, "boom"))
+	require.ErrorIs(t, err, errAsk)
+
+	_, err = CallAs[int](ctx, r.a, callOf(kAsk, "y"))
+	require.ErrorIs(t, err, ErrReplyType)
+	assert.Contains(t, err.Error(), "string, not int")
+
+	_, err = CallAs[fmt.Stringer](ctx, r.a, callOf(kAsk, "z"))
+	require.ErrorIs(t, err, ErrReplyType)
+	assert.Contains(t, err.Error(), "string, not fmt.Stringer")
 }
