@@ -1,6 +1,6 @@
 # fsmactor design
 
-**Status:** agreed, 2026-11-29: revised after slop-bot's review, then approved by the user. Built, in `fsmactor/`. Where this design was silent, the choices made in building it are in [Filled in while building](#filled-in-while-building). `examples/connsup` isn't rewritten on it yet.
+**Status:** agreed, 2026-11-29: revised after slop-bot's review, then approved by the user. Built, in `fsmactor/`. Where this design was silent, the choices made in building it are in [Filled in while building](#filled-in-while-building). `examples/connsup` is built on it.
 
 `fsmactor` is an optional package that runs a `fsm.Machine` as an actor. The machine stays pure: it decides and returns effects. The actor owns everything around it:
 - the goroutine and the mailbox
@@ -45,7 +45,7 @@ type Config[State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.Cloner[Ctx]
     Start    Event                           // the event Start is given, when Run starts it
     Runner   Runner[State, Event, Ctx, Effect]
     Clock    Clock                       // for timers and retries; the real one by default
-    Mailbox  int                         // 0: unbounded (the default); else Post fails with ErrMailboxFull when full
+    Mailbox  int                         // 0: unbounded (the default); else Post, Call and Inspect fail with ErrMailboxFull when full
     Retry    *RetryPolicy                // nil: a refused commit is its call's reply, or OnError's for a Post
     OnError  func(ev Event, err error)       // a Post'ed event's error, which no caller is waiting for
     // Abandoned makes the event the machine is told a deferred call's caller
@@ -70,7 +70,8 @@ type Handled[State comparable, Event, Ctx any] struct {
     Work  *Work[State, Event, Ctx]
 }
 
-// Run is the actor's loop. It returns when ctx is done or Close is called.
+// Run is the actor's loop. It returns when ctx is done, or Stop or Close is
+// called.
 func (a *Actor[...]) Run(ctx context.Context) error
 
 // Post queues ev. It fails with ErrClosed after Close. Its ctx bounds only
@@ -120,7 +121,7 @@ type Work[State comparable, Event, Ctx any] struct{ /* unexported */ }
 
 func (w *Work[State, Event, Ctx]) Go(fn func(ctx context.Context) (ev Event, ok bool))
 // GoScoped is Go, with ctx cancelled as soon as scope is no longer active
-// after a microstep: work for a state stops when the state is left.
+// after an event: work for a state stops when the state is left.
 func (w *Work[State, Event, Ctx]) GoScoped(scope State, fn func(ctx context.Context) (ev Event, ok bool))
 
 // AfterScope runs fn, tracked like Go, once every piece of work GoScoped
@@ -288,7 +289,7 @@ The design above was silent on these, or, in two places, couldn't be built as wr
 **Errors and `OnError`**
 - **`OnError` gets every error no caller is waiting for:** a `Post`'s, and those of the actor's own events: work outcomes, timers, `Abandoned` events. It runs only on the actor's goroutine, so `Close` doesn't give it the `Post`s it drops.
 - **The refused commit part way through a chain.** `Fire` returns `ErrCommit` with the refused event and those queued behind it in `Unprocessed`, and the microsteps before it stand. The call goes with the first held event, the refused one. Its reply is that event's error when the retry finally runs it. Each held event is retried as a `Fire` of its own.
-- **`Retry` has one field, `After`.** Zero retries at once, still through the clock.
+- **`Retry` waits `After`, times `Factor` for each refusal in a row, up to `Max`.** A zero `After` retries at once, still through the clock; the count starts again once an event goes through.
 
 **The mailbox**
 - **The bound applies to the owner only:** `Post`, `Call` and `Inspect`. The actor's own events are never refused for room: refusing a work outcome would leave the machine waiting for an outcome that never comes. They're bounded anyway, by the work in flight.
@@ -296,7 +297,7 @@ The design above was silent on these, or, in two places, couldn't be built as wr
 - **The hold is the mailbox's.** The refused events go back at its front, and it stops handing out events until the retry timer releases it. So `Inspect` waits behind held events too, and `Close` drops them with the rest.
 
 **Work and timers**
-- **`AfterScope` waits for the work `GoScoped` started for its scope before the call,** not for later work: the cleanup of one visit to a state doesn't wait for the next. Its `fn` runs under the actor's context, not the scope's.
+- **`AfterScope` waits for the work `GoScoped` started for its scope before the call,** not for later work: the cleanup of one visit to a state doesn't wait for the next. Its `fn` runs under the cleanup context described next, not the scope's or the actor's.
 - **The work's outcome is posted before it counts as returned,** so the cleanup's event always follows the work's.
 - **Cleanup that is owed still runs, and can still do its work.** An `AfterScope` registered before `Close` runs once the work returns, and `Done` waits for it. Its context isn't the actor's, which `Close` cancels at once, or the design's own example, a `git worktree remove` after a cancelled `git worktree add`, would fail at shutdown. It is `context.WithoutCancel` of the actor's, so it keeps its values, and it ends when the `ctx` given to `Close` is done, or at `Done`. Its event is dropped. Only a `Close` bounds it: after `Stop`, or `Run`'s `ctx` ending, a cleanup that waits on its context waits until a `Close` with a bound comes, so shutting down from there, call `Close(ctx)` too. With several `Close`s, the first `ctx` to end ends it, for good.
 - **After `Close`, `Work` starts nothing:** `Go`, `GoScoped`, `AfterScope`, `After` and `Later` do nothing.
@@ -315,7 +316,7 @@ The design above was silent on these, or, in two places, couldn't be built as wr
 
 **`AfterEvent`** runs after every event the machine handled, a failed one included. It doesn't run for a withdrawn event, an `Inspect`, a `Later`, or an `Abandoned` that posted nothing.
 
-**Testing.** The package's tests (`fsmactor/*_test.go`) cover the list in Testing above, except the connsup rewrite, which comes next. Every test ends with a leak check: `Close`, then `Done`, no goroutine the actor tracks, no armed timer and no scoped work left. It counts what the actor tracks, not the runtime's goroutines, so a goroutine the actor started without counting would pass it. Every goroutine the package starts is in `work.go`, and each is counted.
+**Testing.** The package's tests (`fsmactor/*_test.go`) cover the list in Testing above; connsup's own tests are the end-to-end check. Every test ends with a leak check: `Close`, then `Done`, no goroutine the actor tracks, no armed timer and no scoped work left. It counts what the actor tracks, not the runtime's goroutines, so a goroutine the actor started without counting would pass it. Every goroutine the package starts is in `work.go`, and each is counted.
 
 ## Decisions from review
 

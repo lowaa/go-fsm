@@ -22,3 +22,8 @@ The scripts, the linters and their rules are [go-quality](https://github.com/low
 ## Dependencies
 
 The library itself takes no runtime dependencies beyond the standard library. Dependabot proposes weekly grouped updates, with a two-week cooldown for third-party ones; go-quality comes straight away. A go-quality bump that reports new findings is fixed in the same pull request.
+
+## Releases
+
+- **Every change a user can see** goes under `## Unreleased` in `CHANGELOG.md`, in the same pull request: Added, Changed, Fixed, Breaking. A breaking change says how to move to it.
+- **A release** renames that heading to its version, then tags it. The tag message is the release's summary.

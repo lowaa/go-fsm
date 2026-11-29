@@ -126,7 +126,7 @@ res, err := m.Fire(ctx, ev)              // runs to completion; res is never nil
 for _, f := range res.Effects { ... }    // the owner runs them, in order, and fires their outcomes
 res.Unprocessed                          // after an error part-way: the events not handled, in order
 m.Is(Busy)                               // true if Busy or any descendant is active
-m.Configuration()                        // the active leaves, in region order
+m.Configuration()                        // the active leaves, in document order
 m.Context()                              // the current Ctx: call it each time, as each commit replaces it
 m.Can(ev)                                // whether ev would be handled, guards included
 
@@ -297,7 +297,7 @@ The chosen transitions run as one microstep, in this order:
    All of this happens before any action runs, so the actions and the commit see the final target.
 2. **Copy the context.** The actions work on `c.Clone()`, so the current context is untouched until the commit.
 3. **Exit actions,** in exactly the reverse of the order the states would be entered: innermost first, and the last region first, as SCXML exits in reverse document order.
-4. **Transition actions,** in the order the transitions were chosen (region order). A transition that went through choices runs, after its own actions, the actions of each branch it took, in the order it took them.
+4. **Transition actions,** in the order the transitions were chosen: the document order of the leaves they were chosen for. A transition that went through choices runs, after its own actions, the actions of each branch it took, in the order it took them.
 5. **Entry actions,** outermost first, depth first, and regions in declaration order: for `P{R1{y1}, R2{x2}}`, that's `P`, `R1`, `y1`, `R2`, `x2`. Exits of the same states run `x2`, `R2`, `y1`, `R1`, `P`.
 6. **Commit.** `OnCommit` runs once per microstep, with a `Commit`: the event, the whole before and after snapshots (configurations and history records), and the context before and after the actions. It runs for every microstep that took a transition, internal ones and a `Reenter` included, as the context may have changed even when the configuration didn't. The hook decides whether there's anything to write by comparing `After` with what it last saved, not with `Before`: the owner may have changed the context between `Fire`s (below), and that change is in both. A microstep of only `Ignore`s ran nothing and doesn't commit.
    - **If the commit fails,** the microstep is aborted: the copy is thrown away, with the effects and raised events the actions produced. The configuration, history records and context are as before it. `Fire` returns `ErrCommit` wrapping the error.
@@ -489,7 +489,8 @@ These are sentinel errors, for checking with `errors.Is`. They wrap details: the
 | `ErrLivelock` | Raised events went past the chain limit |
 | `ErrReentrant` | `Fire` or `Start` was called from inside the machine's own `Fire` or `Start`: an action, the commit hook or the observer |
 | `ErrNotStarted`, `ErrStarted` | `Fire` before `Start`, or `Start` twice |
-| `ErrInvalidSnapshot` | `Restore` was given an impossible configuration or history record |
+| `ErrInvalidSnapshot` | `Restore` or `Complete` was given an impossible configuration or history record |
+| `ErrInvalidSpec` | `Define` found problems in the spec: it wraps every one, joined |
 
 ## Testing
 
@@ -612,10 +613,10 @@ stateDiagram-v2
 
 ## Project setup
 
-- **Code:** the package `fsm`, plus `fsmtest` for test helpers and `fsmslog` for logging. Go 1.27, generics throughout.
+- **Code:** the package `fsm`, plus `fsmtest` for test helpers, `fsmslog` for logging, `fsmactor` for running a machine as an actor (`docs/fsmactor.md`), and two worked examples in `examples/`. Go 1.27, generics throughout.
 - **Quality tooling** (`CONTRIBUTING.md`): `test.sh` lints (any finding fails) and runs `go test -race`, fuzz seeds included; `quality.sh` ratchets coverage; `mutation.sh` ratchets mutation scores, weekly; `scan.sh` runs govulncheck and gitleaks. The tools are pinned in their own module, `tools/`, so the library takes no dependency on them.
 - **CI:** GitHub Actions run the same scripts, plus CodeQL, with actions pinned by SHA.
-- **Releases:** semver tags. slop-bot requires a tagged version, so it doesn't need a `replace`.
+- **Releases:** semver tags, each with its entry in `CHANGELOG.md`: what changed, and for a breaking change, how to move to it. slop-bot requires a tagged version, so it doesn't need a `replace`.
 
 ## Decisions
 
