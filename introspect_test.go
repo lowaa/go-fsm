@@ -21,7 +21,8 @@ const goldenAttributes = `# Written by go test -run TestGolden -update (introspe
 *.txt linguist-generated=true
 `
 
-// kitchen has a choice, guards, actions, effects, an unused state, and an
+// kitchen has a choice with a named branch that has actions and effects,
+// guards, actions, effects, an unused state, and an
 // internal, a reenter and an ignore transition, and an ID that isn't a Mermaid
 // identifier.
 func kitchen() *tspec {
@@ -30,8 +31,9 @@ func kitchen() *tspec {
 		States: []tstate{
 			comp("Root", "", "Idle"),
 			leaf("Idle", "Root"),
-			{ID: "Route", Parent: "Root", Type: Choice, Branches: []BranchSpec[string, ev, *tctx]{
-				{When: when(1), To: "Busy"}, {When: ctxIs(2), To: "wait-ing"}, {To: "Idle"},
+			{ID: "Route", Parent: "Root", Type: Choice, Branches: []BranchSpec[string, ev, *tctx, string]{
+				{Name: "go to work", When: when(1), To: "Busy", Do: []tact{incAct()}, Emit: []string{"routed"}},
+				{When: ctxIs(2), To: "wait-ing"}, {To: "Idle"},
 			}},
 			logged(comp("Busy", "Root", "Step")),
 			leaf("Step", "Busy"),
@@ -67,6 +69,9 @@ func TestGolden(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			checkGolden(t, filepath.Join(goldenDir, name+".mermaid"), def.Mermaid())
 			checkGolden(t, filepath.Join(goldenDir, name+".txt"), def.Describe())
+			if name == "kitchen" { // the one with an ignore
+				checkGolden(t, filepath.Join(goldenDir, name+".ignores.mermaid"), def.Mermaid(ShowIgnores()))
+			}
 		})
 	}
 }

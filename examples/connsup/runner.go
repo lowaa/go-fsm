@@ -11,7 +11,10 @@ import (
 
 var errNoConn = errors.New("connsup: no connection for that attempt")
 
-type work = fsmactor.Work[State, Event, *Context]
+type (
+	work    = fsmactor.Work[State, Event, *Context]
+	handled = fsmactor.Handled[State, Event, *Context]
+)
 
 // runner does what the machine asks for, as the actor's fsmactor.Runner.
 // Dialling and pinging can fail and take time, so they run as the actor's

@@ -109,11 +109,9 @@ type Supervisor struct {
 	runner *runner
 	store  *saver
 
-	// step is the event the actor is handling, as the machine's observer
-	// and commit hook saw it, for Processed. Only the actor touches it, and
-	// started, which says the machine's own start is over.
-	step    Step
-	started bool
+	// ignored says the machine dropped the event being handled on purpose,
+	// as its observer saw, for Processed. Only the actor touches it.
+	ignored bool
 
 	statusMu sync.Mutex
 	status   Status
@@ -138,7 +136,7 @@ func New(cfg *Config) *Supervisor {
 		cfg: c, runner: newRunner(c), status: Status{Phase: PhaseStopped},
 		finished: make(chan struct{}),
 	}
-	s.store = &saver{cfg: c, report: s.refused}
+	s.store = &saver{cfg: c}
 	m := NewDefinition().New(NewContext(c.Policy), &fsm.Options[State, Event]{Observer: (*observer)(s)})
 	m.OnCommit(s.store.commit)
 	acfg := &fsmactor.Config[State, Kind, Event, *Context, Effect]{
@@ -249,37 +247,34 @@ func (s *Supervisor) onError(ev Event, err error) {
 
 // afterEvent publishes the status, reports the step, and, when saving later,
 // schedules the rewrite of a status the Store failed to save.
-func (s *Supervisor) afterEvent(_ context.Context, v fsm.View[State], c *Context, w *work) {
-	st := statusOf(v.Configuration(), c)
+func (s *Supervisor) afterEvent(_ context.Context, h *handled) {
+	st := statusOf(h.View.Configuration(), h.Ctx)
 	s.statusMu.Lock()
 	s.status = st
 	s.statusMu.Unlock()
-	s.store.afterEvent(w)
-	step := s.step
-	s.step = Step{}
-	if !s.started {
-		// The machine's own start: no event the owner sent.
-		s.started = true
+	s.store.afterEvent(h.Work)
+	ignored := s.ignored
+	s.ignored = false
+	// The machine's own start is no event the owner sent.
+	if h.Start || s.cfg.Processed == nil {
 		return
 	}
-	if s.cfg.Processed != nil {
-		s.cfg.Processed(step)
+	step := Step{Event: h.Event, Ignored: ignored}
+	if h.Held {
+		step.Err = h.Err
 	}
+	s.cfg.Processed(step)
 }
 
-func (s *Supervisor) refused(ev Event, err error) {
-	s.step = Step{Event: ev, Err: fmt.Errorf("%w: %w", fsm.ErrCommit, err)}
-}
-
-// observer records, for Processed, the event the machine handled.
+// observer records, for Processed, whether the machine ignored the event.
 type observer Supervisor
 
-func (o *observer) Microstep(ev Event, _ []string, _, _ *fsm.Snapshot[State]) {
-	o.step = Step{Event: ev}
+func (o *observer) Microstep(Event, []string, *fsm.Snapshot[State], *fsm.Snapshot[State]) {
+	o.ignored = false
 }
 
-func (o *observer) Dropped(ev Event, unhandled bool) {
-	o.step = Step{Event: ev, Ignored: !unhandled}
+func (o *observer) Dropped(_ Event, unhandled bool) {
+	o.ignored = !unhandled
 }
 
 func statusOf(leaves []State, c *Context) Status {

@@ -92,7 +92,7 @@ func TestDefineRejects(t *testing.T) {
 		"an unreachable state":          {func(s *tspec) { s.States = append(s.States, leaf("C", "Root")) }, "can't be reached"},
 		"an unused but reachable state": {func(s *tspec) { s.States[4].Unused = true }, "marked Unused but is reachable"},
 		"a default on a leaf":           {func(s *tspec) { s.States[4].Default = "A" }, "only a history state takes"},
-		"branches on a leaf":            {func(s *tspec) { s.States[4].Branches = []BranchSpec[string, ev, *tctx]{{To: "A"}} }, "only a choice takes"},
+		"branches on a leaf":            {func(s *tspec) { s.States[4].Branches = []BranchSpec[string, ev, *tctx, string]{{To: "A"}} }, "only a choice takes"},
 		"an unknown state type":         {func(s *tspec) { s.States[4].Type = StateType(99) }, "unknown type 99"},
 		"an unknown transition type":    {func(s *tspec) { s.Transitions[0].Type = TransitionType(99) }, "unknown transition type 99"},
 		"an action with no fn":          {func(s *tspec) { s.States[4].Entry = []tact{{Name: "x"}} }, "action \"x\" has no function"},
@@ -142,7 +142,7 @@ func TestDefineUnusedExemptsWhatOnlyItReaches(t *testing.T) {
 }
 
 // choices returns base with a choice X in Root and branches as given.
-func choices(branches ...BranchSpec[string, ev, *tctx]) *tspec {
+func choices(branches ...BranchSpec[string, ev, *tctx, string]) *tspec {
 	s := base()
 	s.States = append(s.States, tstate{ID: "X", Parent: "Root", Type: Choice, Branches: branches})
 	s.Transitions = append(s.Transitions, ttrans{From: "B", On: "pick", To: "X"})
@@ -156,25 +156,25 @@ func TestDefineChoices(t *testing.T) {
 		want string
 	}{
 		"no branches":            {choices(), "has no branches"},
-		"a guarded last branch":  {choices(BranchSpec[string, ev, *tctx]{When: g, To: "A"}), "last branch has a guard"},
-		"an unguarded early one": {choices(BranchSpec[string, ev, *tctx]{To: "A"}, BranchSpec[string, ev, *tctx]{To: "B"}), "only the last may go without"},
+		"a guarded last branch":  {choices(BranchSpec[string, ev, *tctx, string]{When: g, To: "A"}), "last branch has a guard"},
+		"an unguarded early one": {choices(BranchSpec[string, ev, *tctx, string]{To: "A"}, BranchSpec[string, ev, *tctx, string]{To: "B"}), "only the last may go without"},
 		"a cycle": {func() *tspec {
-			s := choices(BranchSpec[string, ev, *tctx]{When: g, To: "Y"}, BranchSpec[string, ev, *tctx]{To: "A"})
-			s.States = append(s.States, tstate{ID: "Y", Parent: "Root", Type: Choice, Branches: []BranchSpec[string, ev, *tctx]{{When: g, To: "X"}, {To: "B"}}})
+			s := choices(BranchSpec[string, ev, *tctx, string]{When: g, To: "Y"}, BranchSpec[string, ev, *tctx, string]{To: "A"})
+			s.States = append(s.States, tstate{ID: "Y", Parent: "Root", Type: Choice, Branches: []BranchSpec[string, ev, *tctx, string]{{When: g, To: "X"}, {To: "B"}}})
 			return s
 		}(), "cycle of choices"},
 		"entry actions on a choice": {func() *tspec {
-			s := choices(BranchSpec[string, ev, *tctx]{To: "A"})
+			s := choices(BranchSpec[string, ev, *tctx, string]{To: "A"})
 			s.States[len(s.States)-1].Entry = []tact{logAct("x")}
 			return s
 		}(), "never active"},
 		"an initial choice": {func() *tspec {
-			s := choices(BranchSpec[string, ev, *tctx]{To: "A"})
+			s := choices(BranchSpec[string, ev, *tctx, string]{To: "A"})
 			s.States[0].Initial = "X"
 			return s
 		}(), "a choice; an entry with no transition"},
 		"transitions on a choice": {func() *tspec {
-			s := choices(BranchSpec[string, ev, *tctx]{To: "A"})
+			s := choices(BranchSpec[string, ev, *tctx, string]{To: "A"})
 			s.Transitions = append(s.Transitions, ttrans{From: "X", On: "go", To: "B"})
 			return s
 		}(), "can't have transitions of its own"},
@@ -229,7 +229,7 @@ func TestDefineRegionRules(t *testing.T) {
 	}
 	t.Run("a choice route across regions", func(t *testing.T) {
 		s := regions()
-		s.States = append(s.States, tstate{ID: "X", Parent: "R1", Type: Choice, Branches: []BranchSpec[string, ev, *tctx]{{When: when(1), To: "y1"}, {To: "y2"}}})
+		s.States = append(s.States, tstate{ID: "X", Parent: "R1", Type: Choice, Branches: []BranchSpec[string, ev, *tctx, string]{{When: when(1), To: "y1"}, {To: "y2"}}})
 		s.Transitions = append(s.Transitions, ttrans{From: "x1", On: "b", To: "X"})
 		_, err := Define(s)
 		assert.ErrorContains(t, err, "different regions of P")

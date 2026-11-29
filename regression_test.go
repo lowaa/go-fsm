@@ -55,7 +55,7 @@ func TestConflictsDontDependOnRegionOrder(t *testing.T) {
 
 func TestAChoiceRouteBackToARegionIsRejected(t *testing.T) {
 	s := regions()
-	s.States = append(s.States, tstate{ID: "ch", Parent: "R1", Type: Choice, Branches: []BranchSpec[string, ev, *tctx]{{To: "R1"}}})
+	s.States = append(s.States, tstate{ID: "ch", Parent: "R1", Type: Choice, Branches: []BranchSpec[string, ev, *tctx, string]{{To: "R1"}}})
 	s.Transitions = append(s.Transitions, ttrans{From: "R1", On: "e", To: "ch"})
 	_, err := Define(s)
 	require.ErrorIs(t, err, ErrInvalidSpec)

@@ -133,3 +133,16 @@ func TestGenerationsEqual(t *testing.T) {
 	b.Arm("x")
 	assert.True(t, a.Equal(b))
 }
+
+func TestGenerationsArmed(t *testing.T) {
+	var g fsm.Generations[string]
+	assert.False(t, g.Armed("a"), "the zero value has nothing armed")
+	g.Arm("a")
+	assert.True(t, g.Armed("a"))
+	assert.False(t, g.Armed("b"), "per name")
+	g.Disarm("a")
+	assert.False(t, g.Armed("a"))
+	c := g.Clone()
+	c.Arm("a")
+	assert.False(t, g.Armed("a"), "a clone's arming isn't the original's")
+}

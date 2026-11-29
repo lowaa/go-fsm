@@ -17,7 +17,7 @@ type (
 	spec       = fsm.Spec[State, Kind, Event, *Context, Effect]
 	stateSpec  = fsm.StateSpec[State, Event, *Context, Effect]
 	transition = fsm.TransitionSpec[State, Kind, Event, *Context, Effect]
-	branchSpec = fsm.BranchSpec[State, Event, *Context]
+	branchSpec = fsm.BranchSpec[State, Event, *Context, Effect]
 	guardT     = fsm.Guard[State, Event, *Context]
 	actionT    = fsm.Action[State, Event, *Context, Effect]
 	out        = fsm.Out[State, Event, Effect]

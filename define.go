@@ -33,7 +33,7 @@ type node[State comparable, Event, Ctx, Effect any] struct {
 	children []int
 	initial  int // -1 when none
 	deflt    int // -1 when none
-	branches []branch[State, Event, Ctx]
+	branches []branch[State, Event, Ctx, Effect]
 	entry    []Action[State, Event, Ctx, Effect]
 	exit     []Action[State, Event, Ctx, Effect]
 	unused   bool
@@ -43,9 +43,11 @@ type node[State comparable, Event, Ctx, Effect any] struct {
 	shallowH int // the shallow history child, -1 when none
 }
 
-type branch[State comparable, Event, Ctx any] struct {
+type branch[State comparable, Event, Ctx, Effect any] struct {
+	spec *BranchSpec[State, Event, Ctx, Effect]
 	when Guard[State, Event, Ctx]
 	to   int
+	name string
 }
 
 type transition[State, Kind comparable, Event HasKind[Kind], Ctx, Effect any] struct {
@@ -54,6 +56,8 @@ type transition[State, Kind comparable, Event HasKind[Kind], Ctx, Effect any] st
 	from  int
 	to    int // -1 when none
 	name  string
+	// region is the innermost region holding from, from included, or -1.
+	region int
 }
 
 // Define validates spec and compiles it. Every problem found is reported, in
@@ -186,6 +190,17 @@ func (b *builder[S, K, E, C, F]) orderStates() {
 			b.fail("state %v is in a cycle of parents", n.id)
 		}
 	}
+}
+
+// regionOf is the innermost region holding s, s included: a child of a
+// parallel state. It is -1 when s isn't inside a parallel state.
+func (d *Definition[S, K, E, C, F]) regionOf(s int) int {
+	for ; s >= 0; s = d.states[s].parent {
+		if p := d.states[s].parent; p >= 0 && d.states[p].typ == Parallel {
+			return s
+		}
+	}
+	return -1
 }
 
 // byOrder returns the states in document order.

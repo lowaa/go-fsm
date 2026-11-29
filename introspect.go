@@ -93,12 +93,25 @@ func (t *transition[S, K, E, C, F]) target() int {
 	return t.to
 }
 
-func (d *Definition[S, K, E, C, F]) branchLabel(i int, b *branch[S, E, C], last bool) string {
+// branchLabel is a branch's number and guard, led by its name when it has
+// one, then its actions and effects. doWord introduces the actions.
+func (d *Definition[S, K, E, C, F]) branchLabel(i int, b *branch[S, E, C, F], last bool, doWord string) string {
 	guard := "else"
 	if b.when.set() && !last {
 		guard = b.when.Name
 	}
-	return fmt.Sprintf("%d. %s", i+1, guard)
+	p := &edgeParts{}
+	for _, a := range b.spec.Do {
+		p.actions = append(p.actions, a.Name)
+	}
+	for _, f := range b.spec.Emit {
+		p.effects = append(p.effects, fmt.Sprintf("%T", f))
+	}
+	name := ""
+	if b.spec.Name != "" {
+		name = b.spec.Name + ": "
+	}
+	return fmt.Sprintf("%d. %s%s%s", i+1, name, guard, p.body(doWord))
 }
 
 // mid is the state's Mermaid identifier: its ID when that is a plain
@@ -111,11 +124,25 @@ func (d *Definition[S, K, E, C, F]) mid(n *node[S, E, C, F]) string {
 	return fmt.Sprintf("s%d", n.order)
 }
 
-// Mermaid draws the definition as a stateDiagram-v2. States come in document
-// order and transitions in declaration order, so the same definition always
-// gives the same text.
-func (d *Definition[S, K, E, C, F]) Mermaid() string {
+// MermaidOption changes what Mermaid draws.
+type MermaidOption func(*mermaidOptions)
+
+type mermaidOptions struct{ ignores bool }
+
+// ShowIgnores draws Ignore transitions, which Mermaid otherwise leaves out:
+// each is a self-loop saying nothing happens, and in a large definition they
+// bury the edges that do something.
+func ShowIgnores() MermaidOption { return func(o *mermaidOptions) { o.ignores = true } }
+
+// Mermaid draws the definition as a stateDiagram-v2, without its Ignore
+// transitions unless ShowIgnores is given. States come in document order and
+// transitions in declaration order, so the same definition always gives the
+// same text.
+func (d *Definition[S, K, E, C, F]) Mermaid(opts ...MermaidOption) string {
 	r := &mermaidWriter[S, K, E, C, F]{d: d}
+	for _, o := range opts {
+		o(&r.opts)
+	}
 	r.line(0, "stateDiagram-v2")
 	r.state(d.states[d.root], 1)
 	r.edges()
@@ -124,8 +151,9 @@ func (d *Definition[S, K, E, C, F]) Mermaid() string {
 }
 
 type mermaidWriter[S, K comparable, E HasKind[K], C Cloner[C], F any] struct {
-	d  *Definition[S, K, E, C, F]
-	sb strings.Builder
+	d    *Definition[S, K, E, C, F]
+	opts mermaidOptions
+	sb   strings.Builder
 }
 
 func (r *mermaidWriter[S, K, E, C, F]) line(depth int, format string, args ...any) {
@@ -192,6 +220,9 @@ func (r *mermaidWriter[S, K, E, C, F]) block(n *node[S, E, C, F], depth int) {
 
 func (r *mermaidWriter[S, K, E, C, F]) edges() {
 	for _, t := range r.d.trans {
+		if t.spec.Type == Ignore && !r.opts.ignores {
+			continue
+		}
 		p := r.d.parts(t)
 		r.line(1, "%s --> %s : %s%s", r.mid(t.from), r.mid(t.target()), p.head(), p.body("/"))
 	}
@@ -199,7 +230,7 @@ func (r *mermaidWriter[S, K, E, C, F]) edges() {
 		n := r.d.states[i]
 		for j := range n.branches {
 			b := &n.branches[j]
-			label := r.d.branchLabel(j, b, j == len(n.branches)-1)
+			label := r.d.branchLabel(j, b, j == len(n.branches)-1, "/")
 			r.line(1, "%s --> %s : %s", r.d.mid(n), r.mid(b.to), label)
 		}
 	}
@@ -251,7 +282,7 @@ func (d *Definition[S, K, E, C, F]) describe(sb *strings.Builder, i, depth int, 
 	}
 	for j := range n.branches {
 		b := &n.branches[j]
-		fmt.Fprintf(sb, "%s%s -> %v\n", inner, d.branchLabel(j, b, j == len(n.branches)-1), d.states[b.to].id)
+		fmt.Fprintf(sb, "%s%s -> %v\n", inner, d.branchLabel(j, b, j == len(n.branches)-1, "do"), d.states[b.to].id)
 	}
 	for _, c := range n.children {
 		d.describe(sb, c, depth+1, byFrom)

@@ -15,9 +15,8 @@ stateDiagram-v2
     Step --> Step : tick (reenter) [else]
     Busy --> Busy : poke (internal) / inc
     Busy --> Step : reset (reenter)
-    s5 --> s5 : poke (ignore)
     s5 --> Idle : finish: done emit string
-    Route --> Busy : 1. n is 1
+    Route --> Busy : 1. go to work: n is 1 / inc emit string
     Route --> s5 : 2. N is set
     Route --> Idle : 3. else
     classDef unused stroke-dasharray: 5 5

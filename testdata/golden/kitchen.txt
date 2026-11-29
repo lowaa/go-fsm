@@ -2,7 +2,7 @@ Root (composite) initial Idle
   Idle (leaf)
     on submit -> Route
   Route (choice)
-    1. n is 1 -> Busy
+    1. go to work: n is 1 do inc emit string -> Busy
     2. N is set -> wait-ing
     3. else -> Idle
   Busy (composite) initial Step

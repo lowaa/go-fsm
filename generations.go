@@ -41,9 +41,16 @@ func (g *Generations[N]) Current(name N, gen int) bool {
 	return ok && c == gen
 }
 
-// Gen returns the current generation of name, and false when it's disarmed.
-// Production code only needs Current: this is for tests, to build the current
-// and the stale form of an event.
+// Armed reports whether name has a current generation: it was armed, and
+// not disarmed since.
+func (g *Generations[N]) Armed(name N) bool {
+	_, ok := g.cur[name]
+	return ok
+}
+
+// Gen returns the current generation of name, and false when it's disarmed:
+// for an action that puts the generation in an effect it emits, and for tests
+// that build the current and the stale form of an event.
 func (g *Generations[N]) Gen(name N) (int, bool) {
 	c, ok := g.cur[name]
 	return c, ok

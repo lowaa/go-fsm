@@ -71,7 +71,8 @@ func TestATransitionNameIsInTheDiagramAndTheListing(t *testing.T) {
 	s.Transitions[2].Name = "quiet"
 	d := define(t, s)
 	assert.Contains(t, d.Describe(), "quiet: on drop (ignore)")
-	assert.Contains(t, d.Mermaid(), "A --> A : quiet: drop (ignore)")
+	assert.Contains(t, d.Mermaid(ShowIgnores()), "A --> A : quiet: drop (ignore)")
+	assert.NotContains(t, d.Mermaid(), "quiet", "ignores are left out by default")
 }
 
 // scaled is a machine of n leaves in a ring, one transition each, so a
