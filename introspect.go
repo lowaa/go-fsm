@@ -251,6 +251,17 @@ func (r *mermaidWriter[S, K, E, C, F]) unused() {
 	}
 }
 
+// States lists every state's ID in document order: the root first, then
+// each state's children as declared, depth first. Pseudo-states are
+// included.
+func (d *Definition[S, K, E, C, F]) States() []S {
+	out := make([]S, 0, len(d.states))
+	for _, i := range d.byOrder(d.allStates()) {
+		out = append(out, d.states[i].id)
+	}
+	return out
+}
+
 func (d *Definition[S, K, E, C, F]) allStates() []int {
 	all := make([]int, len(d.states))
 	for i := range all {

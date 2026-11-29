@@ -44,3 +44,15 @@ func BenchmarkExhaust(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkExhaustWorkers(b *testing.B) {
+	def, events := ringRegions(b, 5, 5)
+	for _, workers := range []int{1, 2, 4, 8} {
+		b.Run(fmt.Sprintf("workers=%d", workers), func(b *testing.B) {
+			b.ReportAllocs()
+			for range b.N {
+				Exhaust(def, &Exploration[string, ev, *tctx]{NewCtx: newCtx, Start: ev("start"), Events: events, Workers: workers})
+			}
+		})
+	}
+}
