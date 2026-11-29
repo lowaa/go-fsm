@@ -2,8 +2,9 @@ package connsup
 
 import (
 	"fmt"
-	"maps"
 	"time"
+
+	"github.com/lowaa/go-fsm"
 )
 
 // State identifies a state of the machine. The zero value is unused:
@@ -223,40 +224,21 @@ type Context struct {
 	Attempt  int // the latest dial, never reset: an outcome is stale if it differs
 	Seq      int // the latest ping, likewise
 	Failures int
-	NextGen  int
-	// Gens is the generation of each armed timer. A timer that isn't armed
-	// has no entry, so a Timeout for it is stale whatever its Gen.
-	Gens map[TimerName]int
+	// Timers says which generation of each timer is armed. A timer that
+	// isn't armed has none, so a Timeout for it is stale whatever its Gen.
+	Timers fsm.Generations[TimerName]
 }
 
 // NewContext is the context of a machine that hasn't started.
 func NewContext(p Policy) *Context {
-	return &Context{Policy: p, Gens: map[TimerName]int{}}
+	return &Context{Policy: p}
 }
 
 // Clone returns a deep copy.
 func (c *Context) Clone() *Context {
 	d := *c
-	d.Gens = maps.Clone(c.Gens)
+	d.Timers = c.Timers.Clone()
 	return &d
-}
-
-// arm records a new generation for the timer and returns it.
-func (c *Context) arm(name TimerName) int {
-	if c.Gens == nil {
-		c.Gens = map[TimerName]int{}
-	}
-	c.NextGen++
-	c.Gens[name] = c.NextGen
-	return c.NextGen
-}
-
-func (c *Context) disarm(name TimerName) { delete(c.Gens, name) }
-
-// current reports whether gen is the armed generation of the timer.
-func (c *Context) current(name TimerName, gen int) bool {
-	g, ok := c.Gens[name]
-	return ok && g == gen
 }
 
 // backoff is the wait after the Failures-th failure: the base, doubled for

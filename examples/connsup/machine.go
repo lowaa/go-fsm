@@ -197,7 +197,7 @@ var (
 
 func timerIsCurrent(name TimerName) guardT {
 	return guardOn(string(name)+" timer is current", func(c *Context, ev Timeout) bool {
-		return ev.Timer == name && c.current(name, ev.Gen)
+		return ev.Timer == name && c.Timers.Current(name, ev.Gen)
 	})
 }
 
@@ -219,13 +219,13 @@ func backoff(c *Context) time.Duration        { return c.backoff() }
 
 func startTimer(name TimerName, after func(*Context) time.Duration) actionT {
 	return action("start "+string(name)+" timer", func(c *Context, _ Event, o out) {
-		o.Emit(StartTimer{Name: name, After: after(c), Gen: c.arm(name)})
+		o.Emit(StartTimer{Name: name, After: after(c), Gen: c.Timers.Arm(name)})
 	})
 }
 
 func stopTimer(name TimerName) actionT {
 	return action("stop "+string(name)+" timer", func(c *Context, _ Event, o out) {
-		c.disarm(name)
+		c.Timers.Disarm(name)
 		o.Emit(StopTimer{Name: name})
 	})
 }

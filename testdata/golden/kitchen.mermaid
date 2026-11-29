@@ -16,7 +16,7 @@ stateDiagram-v2
     Busy --> Busy : poke (internal) / inc
     Busy --> Step : reset (reenter)
     s5 --> s5 : poke (ignore)
-    s5 --> Idle : done emit string
+    s5 --> Idle : finish: done emit string
     Route --> Busy : 1. n is 1
     Route --> s5 : 2. N is set
     Route --> Idle : 3. else

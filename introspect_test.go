@@ -45,7 +45,7 @@ func kitchen() *tspec {
 			{From: "Busy", On: "poke", Type: Internal, Do: []tact{incAct()}},
 			{From: "Busy", On: "reset", Type: Reenter, To: "Step"},
 			{From: "wait-ing", On: "poke", Type: Ignore},
-			{From: "wait-ing", On: "done", To: "Idle", Emit: []string{"finished"}},
+			{Name: "finish", From: "wait-ing", On: "done", To: "Idle", Emit: []string{"finished"}},
 		},
 	}
 }

@@ -142,6 +142,13 @@ type BranchSpec[State comparable, Event, Ctx any] struct {
 
 // TransitionSpec is one transition, declared on its source state.
 type TransitionSpec[State, Kind comparable, Event HasKind[Kind], Ctx, Effect any] struct {
+	// Name is optional. When set, it names the transition in errors, the
+	// observer, Mermaid, Describe and Commit.Transitions; otherwise the name
+	// is "From --On--> To", or "From --On--> internal", "ignore" or "reenter"
+	// for a transition with no To. Names needn't be unique: a reason shared
+	// by many states' transitions, such as "crashed", is one name. They can't
+	// contain a line break, which would split the diagram and the listing.
+	Name string
 	From State
 	On   Kind
 	When Guard[State, Event, Ctx]
@@ -173,6 +180,9 @@ type Commit[State comparable, Event, Ctx any] struct {
 	Event         Event
 	From, To      *Snapshot[State]
 	Before, After Ctx
+	// Transitions names the microstep's transitions, in the order they ran.
+	// It's empty for Start's initial microstep.
+	Transitions []string
 }
 
 // CommitFunc saves a move. Returning an error aborts the microstep.

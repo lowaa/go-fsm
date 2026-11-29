@@ -36,4 +36,5 @@ The runnable `Example` in `example_test.go` is a complete small machine, and it 
 - `examples/telephone`: a classic telephone line, with an interactive CLI.
 - `examples/connsup`: a connection supervisor, with external timers, retries with backoff, and dials and pings that can fail.
 - `fsmtest`: `AssertDeepClone` for a context's `Clone`, and `Exhaust`, which fires every event in every reachable configuration.
+- `fsmslog`: an `Observer` that logs each microstep, and each dropped event, to a `*slog.Logger`.
 - `CONTRIBUTING.md`: how to build, test and lint it.
