@@ -366,9 +366,8 @@ func (a *Actor[S, K, E, C, F]) Stop() { a.shutdown() }
 // it waits for all of ctx: use Stop there.
 func (a *Actor[S, K, E, C, F]) Close(ctx context.Context) error {
 	a.Stop()
-	// Cleanup still owed runs on within ctx's bound, and no longer.
-	stop := a.work.boundCleanup(ctx)
-	defer stop()
+	// Cleanup still owed runs on within ctx's bound, and no longer: Close
+	// waits only here, so ending it when ctx is done, below, is the bound.
 	select {
 	case <-a.work.done:
 		return nil
@@ -378,8 +377,6 @@ func (a *Actor[S, K, E, C, F]) Close(ctx context.Context) error {
 	case <-a.work.done:
 		return nil
 	case <-ctx.Done():
-		// ctx's Done is closed before its AfterFuncs run, so the deferred
-		// stop could beat the bound's own: end the cleanup here.
 		a.work.cleanupOver()
 		return fmt.Errorf("%w: %d goroutines still running: %w", ErrCloseTimeout, a.work.count(), ctx.Err())
 	}

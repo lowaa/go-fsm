@@ -258,19 +258,8 @@ func (w *Work[S, E, C]) start(ctx context.Context) {
 	w.running++
 }
 
-// boundCleanup ends the cleanup context when ctx, Close's, is done. The
-// returned func stops that, once Close has its answer.
-func (w *Work[S, E, C]) boundCleanup(ctx context.Context) (stop func() bool) {
-	w.mu.Lock()
-	end := w.endCleanup
-	w.mu.Unlock()
-	if end == nil {
-		return func() bool { return false }
-	}
-	return context.AfterFunc(ctx, end)
-}
-
-// cleanupOver ends the cleanup context now.
+// cleanupOver ends the cleanup context now: Close calls it when its ctx is
+// done, which is the bound on cleanup that is owed.
 func (w *Work[S, E, C]) cleanupOver() {
 	w.mu.Lock()
 	end := w.endCleanup

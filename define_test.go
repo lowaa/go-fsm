@@ -63,7 +63,19 @@ func TestDefineRejects(t *testing.T) {
 		"a foreign initial":  {func(s *tspec) { s.States[1].Initial = "B" }, "isn't its child"},
 		"an initial on leaf": {func(s *tspec) { s.States[4].Initial = "A" }, "only a composite takes"},
 		"a leaf with child":  {func(s *tspec) { s.States = append(s.States, leaf("C", "B")) }, "has children"},
-		"one region":         {func(s *tspec) { s.States = append(s.States, par("P", "Root"), comp("R1", "P", "x"), leaf("x", "R1")) }, "needs at least two"},
+		"a choice with a child": {func(s *tspec) {
+			s.States = append(s.States, tstate{ID: "X", Parent: "Root", Type: Choice, Branches: []BranchSpec[string, ev, *tctx, string]{{To: "B"}}}, leaf("C", "X"))
+		}, "choice X has children"},
+		"an unknown initial": {func(s *tspec) { s.States[1].Initial = "Nope" }, "initial Nope isn't a state"},
+		"a history root":     {func(s *tspec) { s.States[0].Type, s.States[0].Initial = DeepHistory, "" }, "history Root has no parent"},
+		"an unknown history default": {func(s *tspec) {
+			s.States = append(s.States, tstate{ID: "H", Parent: "A", Type: DeepHistory, Default: "Nope"})
+		}, "default Nope isn't a state"},
+		"a choice's own transition": {func(s *tspec) {
+			s.States = append(s.States, tstate{ID: "X", Parent: "Root", Type: Choice, Branches: []BranchSpec[string, ev, *tctx, string]{{To: "B"}}})
+			s.Transitions = append(s.Transitions, ttrans{From: "X", On: "go", To: "B"})
+		}, "choice X can't have transitions of its own"},
+		"one region": {func(s *tspec) { s.States = append(s.States, par("P", "Root"), comp("R1", "P", "x"), leaf("x", "R1")) }, "needs at least two"},
 		"a leaf region": {func(s *tspec) {
 			s.States = append(s.States, par("P", "Root"), comp("R1", "P", "x"), leaf("x", "R1"), leaf("R2", "P"))
 		}, "must be a composite"},

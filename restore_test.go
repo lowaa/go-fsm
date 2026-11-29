@@ -63,3 +63,8 @@ func TestAnEmptyConfigurationIsntNil(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"Leaves": [], "History": {}}`, string(b))
 }
+
+func TestCanBeforeStartIsFalse(t *testing.T) {
+	m := define(t, counter()).New(&tctx{}, nil)
+	assert.False(t, m.Can(ev{kind: "go"}), "nothing is active to handle it")
+}
