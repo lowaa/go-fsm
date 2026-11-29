@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/lowaa/go-fsm"
+	"github.com/lowaa/go-fsm/fsmactor"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -30,10 +31,10 @@ func TestHappyPath(t *testing.T) {
 	r := newRig(t, false)
 	r.status(Status{Phase: PhaseStopped})
 
-	r.sup.Start()
+	r.start()
 	r.expect(KindStart)
 	r.status(connectingAfter(0))
-	r.pending(connectT)
+	r.armed(TimerConnect)
 
 	call := r.nextDial()
 	assert.Equal(t, "example:1", call.addr)
@@ -41,14 +42,14 @@ func TestHappyPath(t *testing.T) {
 	call.succeed(conn)
 	r.expect(KindDialled)
 	r.status(Status{Phase: PhaseConnected})
-	r.pending(heartbeatT)
+	r.armed(TimerHeartbeat)
 
 	for range 2 {
 		r.advance(heartbeatT, KindTimeout)
-		r.pending(pingT)
+		r.armed(TimerPingTimeout)
 		recv(t, conn.pings, "ping").succeed()
 		r.expect(KindPinged)
-		r.pending(heartbeatT)
+		r.armed(TimerHeartbeat)
 		r.status(Status{Phase: PhaseConnected})
 	}
 	assert.False(t, conn.closed())
@@ -56,13 +57,13 @@ func TestHappyPath(t *testing.T) {
 
 func TestDialFailureThenSuccess(t *testing.T) {
 	r := newRig(t, false)
-	r.sup.Start()
+	r.start()
 	r.expect(KindStart)
 
 	r.nextDial().fail(errBoom)
 	r.expect(KindDialFailed)
 	r.status(waitingAfter(1))
-	r.pending(time.Second)
+	r.armed(TimerBackoff)
 
 	r.advance(time.Second, KindTimeout)
 	r.status(connectingAfter(1))
@@ -75,7 +76,7 @@ func TestDialFailureThenSuccess(t *testing.T) {
 
 func TestRepeatedFailuresBackOffThenGiveUp(t *testing.T) {
 	r := newRig(t, false)
-	r.sup.Start()
+	r.start()
 	r.expect(KindStart)
 
 	// The cap is 4s, so the fourth wait stays at 4s instead of 8s.
@@ -84,27 +85,31 @@ func TestRepeatedFailuresBackOffThenGiveUp(t *testing.T) {
 		r.nextDial().fail(errBoom)
 		r.expect(KindDialFailed)
 		r.status(waitingAfter(i + 1))
-		r.pending(wait)
-		r.advance(wait, KindTimeout)
+		r.armed(TimerBackoff)
+		// The backoff timer goes off at the wait, not before.
+		r.advance(wait - time.Millisecond)
+		r.armed(TimerBackoff)
+		r.status(waitingAfter(i + 1))
+		r.advance(time.Millisecond, KindTimeout)
 		r.status(connectingAfter(i + 1))
 	}
 
 	r.nextDial().fail(errBoom)
 	r.expect(KindDialFailed)
 	r.status(Status{Phase: PhaseGaveUp, Failures: 5})
-	r.pending()
+	r.armed()
 
 	// Start is the way out of GaveUp, with a clean count.
-	r.sup.Start()
+	r.start()
 	r.expect(KindStart)
 	r.status(connectingAfter(0))
-	r.pending(connectT)
+	r.armed(TimerConnect)
 }
 
 func TestConnectTimeoutMakesLateDialStale(t *testing.T) {
 	r := newRig(t, false)
 	r.dialer.stubborn.Store(true) // the answer arrives after the cancel
-	r.sup.Start()
+	r.start()
 	r.expect(KindStart)
 	first := r.nextDial()
 
@@ -119,13 +124,14 @@ func TestConnectTimeoutMakesLateDialStale(t *testing.T) {
 	first.succeed(late)
 	r.expect(KindDialled)
 	r.status(connectingAfter(1))
-	assert.True(t, late.closedOnce(), "the stale connection is closed")
-	r.pending(connectT)
+	r.closed(late) // the stale connection
+	r.armed(TimerConnect)
 
 	live := newFakeConn()
 	second.succeed(live)
 	r.expect(KindDialled)
 	r.status(Status{Phase: PhaseConnected})
+	r.armed(TimerHeartbeat)
 	assert.False(t, live.closed())
 	assert.True(t, late.closedOnce())
 }
@@ -133,7 +139,7 @@ func TestConnectTimeoutMakesLateDialStale(t *testing.T) {
 func TestLateDialWhileWaitingIsClosed(t *testing.T) {
 	r := newRig(t, false)
 	r.dialer.stubborn.Store(true) // the answer arrives after the cancel
-	r.sup.Start()
+	r.start()
 	r.expect(KindStart)
 	call := r.nextDial()
 	r.advance(connectT, KindTimeout)
@@ -142,8 +148,8 @@ func TestLateDialWhileWaitingIsClosed(t *testing.T) {
 	call.succeed(late)
 	r.expect(KindDialled)
 	r.status(waitingAfter(1))
-	assert.True(t, late.closedOnce())
-	r.pending(time.Second)
+	r.closed(late)
+	r.armed(TimerBackoff)
 }
 
 func TestPingFailureRetries(t *testing.T) {
@@ -154,8 +160,8 @@ func TestPingFailureRetries(t *testing.T) {
 	recv(t, conn.pings, "ping").fail(errBoom)
 	r.expect(KindPingFailed)
 	r.status(waitingAfter(1))
-	assert.True(t, conn.closedOnce())
-	r.pending(time.Second)
+	r.closed(conn)
+	r.armed(TimerBackoff)
 
 	r.advance(time.Second, KindTimeout)
 	next := newFakeConn()
@@ -164,6 +170,9 @@ func TestPingFailureRetries(t *testing.T) {
 	r.status(Status{Phase: PhaseConnected}) // the failure count starts over
 }
 
+// The connection is closed only once the ping on it has returned: the ping
+// is cancelled when Pinging is left, but this one ignores its cancel for a
+// while.
 func TestPingTimeoutRetriesAndLatePingIsIgnored(t *testing.T) {
 	r := newRig(t, false)
 	conn := r.connect()
@@ -174,12 +183,15 @@ func TestPingTimeoutRetriesAndLatePingIsIgnored(t *testing.T) {
 
 	r.advance(pingT, KindTimeout)
 	r.status(waitingAfter(1))
-	assert.True(t, conn.closedOnce())
+	r.armed(TimerBackoff)
+	recv(t, slow.ctx.Done(), "cancel of the ping")
+	none(t, conn.closing, "close while the ping is still running")
 
 	slow.succeed()
 	r.expect(KindPinged)
+	r.closed(conn)
 	r.status(waitingAfter(1))
-	r.pending(time.Second)
+	r.armed(TimerBackoff)
 }
 
 func TestStopFromEveryState(t *testing.T) {
@@ -188,18 +200,18 @@ func TestStopFromEveryState(t *testing.T) {
 		to   func(r *rig) (late func())
 	}{
 		{"connecting", func(r *rig) func() {
-			r.sup.Start()
+			r.start()
 			r.expect(KindStart)
 			call := r.nextDial()
 			return func() {
 				c := newFakeConn()
 				call.succeed(c)
 				r.expect(KindDialled)
-				assert.True(t, c.closedOnce(), "a connection that arrives after Stop is closed")
+				r.closed(c) // a connection that arrives after Stop
 			}
 		}},
 		{"waiting", func(r *rig) func() {
-			r.sup.Start()
+			r.start()
 			r.expect(KindStart)
 			r.nextDial().fail(errBoom)
 			r.expect(KindDialFailed)
@@ -207,13 +219,13 @@ func TestStopFromEveryState(t *testing.T) {
 		}},
 		{"healthy", func(r *rig) func() {
 			conn := r.connect()
-			return func() { assert.True(t, conn.closedOnce()) }
+			return func() { r.closed(conn) }
 		}},
 		{"pinging", func(r *rig) func() {
 			conn := r.connect()
 			r.advance(heartbeatT, KindTimeout)
 			recv(t, conn.pings, "ping")
-			return func() { assert.True(t, conn.closedOnce()) }
+			return func() { r.closed(conn) }
 		}},
 	}
 	for _, tc := range tests {
@@ -222,21 +234,21 @@ func TestStopFromEveryState(t *testing.T) {
 			r.dialer.stubborn.Store(true) // a connection can still arrive after Stop
 			after := tc.to(r)
 
-			r.sup.Stop()
+			r.stop()
 			r.expect(KindStop)
 			r.phase(PhaseStopped)
-			r.pending()
+			r.armed()
 			if after != nil {
 				after()
 			}
-			r.pending()
+			r.armed()
 		})
 	}
 }
 
 func TestStopWhenStoppedIsIgnored(t *testing.T) {
 	r := newRig(t, false)
-	r.sup.Stop()
+	r.stop()
 	r.expect(KindStop)
 	r.status(Status{Phase: PhaseStopped})
 }
@@ -245,7 +257,7 @@ func TestStopWhenStoppedIsIgnored(t *testing.T) {
 // delivers a Timeout whose Gen is out of date.
 func TestStaleTimeoutIsIgnored(t *testing.T) {
 	r := newRig(t, false)
-	r.sup.Start()
+	r.start()
 	r.expect(KindStart)
 	oldConnect := r.clock.Last()
 	first := r.nextDial()
@@ -254,21 +266,21 @@ func TestStaleTimeoutIsIgnored(t *testing.T) {
 	r.advance(time.Second, KindTimeout)
 	second := r.nextDial()
 	r.status(connectingAfter(1))
-	r.pending(connectT)
+	r.armed(TimerConnect)
 
 	oldConnect.Deliver()
-	r.expect(KindTimeout)
+	r.expectIgnored(KindTimeout)
 	r.status(connectingAfter(1))
-	r.pending(connectT)
+	r.armed(TimerConnect)
 
 	// The same goes for a timer that has nothing to do in this state.
-	r.sup.post(Timeout{Timer: TimerHeartbeat, Gen: 1})
-	r.expect(KindTimeout)
+	r.post(Timeout{Timer: TimerHeartbeat, Gen: 1})
+	r.expectIgnored(KindTimeout)
 	r.status(connectingAfter(1))
 
 	// The timeout cancelled attempt 1, whose end the runner doesn't report.
 	recv(t, first.returned, "end of the cancelled dial")
-	r.sup.post(DialFailed{Attempt: 1, Err: errBoom})
+	r.post(DialFailed{Attempt: 1, Err: errBoom})
 	r.expect(KindDialFailed)
 	r.status(connectingAfter(1)) // attempt 1's failure is stale too
 	second.succeed(newFakeConn())
@@ -278,7 +290,7 @@ func TestStaleTimeoutIsIgnored(t *testing.T) {
 
 func TestStoreFailureIsRetriedOnceItRecovers(t *testing.T) {
 	r := newRig(t, true)
-	r.sup.Start()
+	r.start()
 	// The actor's own start saves Stopped before the Start event arrives, but
 	// machine.Start isn't reported as a step: the first is Start's.
 	r.expect(KindStart)
@@ -291,7 +303,7 @@ func TestStoreFailureIsRetriedOnceItRecovers(t *testing.T) {
 	require.ErrorIs(t, step.Err, fsm.ErrCommit)
 	assert.ErrorIs(t, step.Err, errBoom)
 	r.status(connectingAfter(0)) // the move was refused
-	r.pending(testRetry, connectT)
+	r.retrying()
 
 	r.store.failWith(nil)
 	r.advance(testRetry, KindDialled)
@@ -326,7 +338,7 @@ func TestCancelLeavesNothingRunning(t *testing.T) {
 
 func TestCloseLeavesNothingRunning(t *testing.T) {
 	r := newRig(t, false)
-	r.sup.Start()
+	r.start()
 	r.expect(KindStart)
 	r.nextDial()
 
@@ -334,9 +346,43 @@ func TestCloseLeavesNothingRunning(t *testing.T) {
 	r.shutDown(nil)
 }
 
+// closingStore holds a save of the Stopped status, once armed, until the
+// actor's context is cancelled: so the Stop that leaves Connected is still in
+// hand when Close begins.
+type closingStore struct {
+	armed   atomic.Bool
+	entered chan struct{}
+}
+
+func (s *closingStore) Save(ctx context.Context, st Status) error {
+	if st.Phase == PhaseStopped && s.armed.Load() {
+		close(s.entered)
+		<-ctx.Done()
+	}
+	return nil
+}
+
+// Close can come while the actor is handling an event that leaves Connected.
+// The event finishes, but no cleanup starts after Close, so the connection
+// must still be closed by Run on its way out.
+func TestCloseWhileLeavingConnectedClosesTheConnection(t *testing.T) {
+	store := &closingStore{entered: make(chan struct{})}
+	r := newRigWith(t, func(c *Config) { c.Store = store })
+	conn := r.connect()
+
+	store.armed.Store(true)
+	r.stop()
+	recv(t, store.entered, "the Stop's save")
+	closed := make(chan struct{})
+	go func() { r.sup.Close(); close(closed) }()
+	r.closed(conn)
+	recv(t, closed, "Close")
+	r.shutDown(nil)
+}
+
 func TestRunTwice(t *testing.T) {
 	r := newRig(t, false)
-	r.sup.Start()
+	r.start()
 	r.expect(KindStart)
 	assert.ErrorIs(t, r.sup.Run(t.Context()), ErrRunTwice)
 }
@@ -346,7 +392,7 @@ func TestNewNeedsADialer(t *testing.T) {
 }
 
 func TestStartFailsWhenTheStoreIsDown(t *testing.T) {
-	st := &fakeStore{}
+	st := newFakeStore()
 	st.failWith(errBoom)
 	sup := New(&Config{Dialer: newFakeDialer(), Clock: &fakeClock{}, Store: st})
 	assert.ErrorIs(t, sup.Run(t.Context()), fsm.ErrCommit)
@@ -360,37 +406,32 @@ func TestRefusedCommitKeepsEventsInOrder(t *testing.T) {
 		t.Helper()
 		require.Equal(t, kind, s.Event.Kind())
 		require.ErrorIs(t, s.Err, fsm.ErrCommit)
-		assert.False(t, s.Held)
 	}
-	held := func(t *testing.T, s Step, kind Kind) {
-		t.Helper()
-		require.Equal(t, kind, s.Event.Kind())
-		assert.True(t, s.Held, "%v waits behind the refused event", kind)
-		assert.NoError(t, s.Err)
-	}
+	// An event held behind a refused one isn't handled, so it reports no
+	// step until the retry: the order of the steps then is the order the
+	// machine saw them in.
 
 	t.Run("a Stop behind a refused Start", func(t *testing.T) {
 		r := newRig(t, true)
-		r.sup.Stop() // the actor is up, and has saved Stopped
+		r.stop() // the actor is up, and has saved Stopped
 		r.expect(KindStop)
 		r.store.failWith(errBoom)
 
-		r.sup.Start()
+		r.start()
 		refused(t, r.expect(KindStart), KindStart)
-		r.sup.Stop()
-		held(t, r.expect(KindStop), KindStop)
+		r.stop() // held behind the Start
 		r.phase(PhaseStopped)
-		r.pending(testRetry)
+		r.retrying()
 
 		// The Store is still down at the retry: the Stop stays behind.
 		r.advance(testRetry)
 		refused(t, r.expect(KindStart), KindStart)
-		r.pending(testRetry)
+		r.retrying()
 
 		r.store.failWith(nil)
 		r.advance(testRetry, KindStart, KindStop)
 		r.phase(PhaseStopped)
-		r.pending()
+		r.armed()
 		assert.Equal(t, []Status{{Phase: PhaseStopped}, connectingAfter(0), {Phase: PhaseStopped}}, r.store.Saved())
 	})
 
@@ -399,23 +440,22 @@ func TestRefusedCommitKeepsEventsInOrder(t *testing.T) {
 		conn := r.connect()
 		r.store.failWith(errBoom)
 
-		r.sup.Stop()
+		r.stop()
 		refused(t, r.expect(KindStop), KindStop)
-		r.sup.Start()
-		held(t, r.expect(KindStart), KindStart)
+		r.start() // held behind the Stop
 		r.phase(PhaseConnected)
 
 		r.store.failWith(nil)
 		r.advance(testRetry, KindStop, KindStart)
 		r.status(connectingAfter(0))
-		assert.True(t, conn.closedOnce(), "the Stop took effect before the Start")
+		r.closed(conn) // the Stop took effect before the Start
 		r.nextDial()
 	})
 }
 
 func TestDialsThatNeverAnswerAreCancelled(t *testing.T) {
 	r := newRig(t, false)
-	r.sup.Start()
+	r.start()
 	r.expect(KindStart)
 
 	// The cap is 4s, so the waits are 1, 2, 4, 4.
@@ -434,16 +474,16 @@ func TestDialsThatNeverAnswerAreCancelled(t *testing.T) {
 
 	r.status(Status{Phase: PhaseGaveUp, Failures: 5})
 	assert.Zero(t, r.dialer.inflight.Load(), "no dial is left after giving up")
-	r.pending()
+	r.armed()
 }
 
 func TestStopCancelsTheDialInFlight(t *testing.T) {
 	r := newRig(t, false)
-	r.sup.Start()
+	r.start()
 	r.expect(KindStart)
 	call := r.nextDial()
 
-	r.sup.Stop()
+	r.stop()
 	r.expect(KindStop)
 	recv(t, call.ctx.Done(), "cancel of the dial")
 	recv(t, call.returned, "return of the dial")
@@ -468,7 +508,7 @@ func TestPingsThatOutliveTheirStateAreCancelled(t *testing.T) {
 		r.advance(heartbeatT, KindTimeout)
 		ping := recv(t, conn.pings, "ping")
 
-		r.sup.Stop()
+		r.stop()
 		r.expect(KindStop)
 		recv(t, ping.ctx.Done(), "cancel of the ping")
 		recv(t, ping.returned, "return of the ping")
@@ -520,7 +560,7 @@ func TestCloseWaitsForARunThatIsStarting(t *testing.T) {
 }
 
 func TestRunAfterCloseStartsNothing(t *testing.T) {
-	store := &fakeStore{}
+	store := newFakeStore()
 	dialer := newFakeDialer()
 	clock := &fakeClock{}
 	sup := New(&Config{Dialer: dialer, Clock: clock, Store: store})
@@ -532,42 +572,14 @@ func TestRunAfterCloseStartsNothing(t *testing.T) {
 	assert.Empty(t, clock.Pending())
 	assert.ErrorIs(t, sup.Run(t.Context()), ErrRunTwice)
 
-	// Nobody reads the mailbox, and Start must not wait for it.
-	posted := make(chan struct{})
-	go func() {
-		defer close(posted)
-		for range 2 * mailboxSize {
-			sup.Start()
-		}
-	}()
-	recv(t, posted, "return of Start")
-}
+	// Nobody reads the mailbox: Start says so rather than wait for it.
+	assert.ErrorIs(t, sup.Start(), fsmactor.ErrClosed)
+	assert.ErrorIs(t, sup.Stop(), fsmactor.ErrClosed)
 
-func TestStopAllWaitsForRunningCallbacks(t *testing.T) {
-	clock := &fakeClock{}
-	tm := &timers{clock: clock, byKey: map[string]Timer{}}
-	entered, release := make(chan struct{}), make(chan struct{})
-	var finished, lateRan atomic.Bool
-	tm.arm("running", time.Second, func() {
-		close(entered)
-		<-release
-		finished.Store(true)
-	})
-	running := clock.Last()
-	tm.arm("late", time.Second, func() { lateRan.Store(true) })
-	late := clock.Last()
-	// The callback is let go from inside stopAll, so that stopAll can only
-	// see it finished by waiting for it.
-	late.onStop = func() { close(release) }
-
-	// Stop lost the race: the callback has begun when stopAll runs.
-	go running.Deliver()
-	recv(t, entered, "callback start")
-	tm.stopAll()
-	assert.True(t, finished.Load(), "stopAll returned before the callback did")
-
-	late.Deliver()
-	assert.False(t, lateRan.Load(), "a callback that begins after stopAll does nothing")
+	// Close again, as an owner's deferred Close would: Run has finished.
+	closed := make(chan struct{})
+	go func() { sup.Close(); close(closed) }()
+	recv(t, closed, "a second Close")
 }
 
 // kindless is an event the definition has no transition for.
@@ -577,7 +589,7 @@ func (kindless) Kind() Kind { return 0 }
 
 func TestRunEndsWhenTheDefinitionCantHandleAnEvent(t *testing.T) {
 	r := newRig(t, false)
-	r.sup.post(kindless{})
+	r.post(kindless{})
 	err := recv(t, r.done, "end of Run")
 	assert.ErrorIs(t, err, fsm.ErrUnhandled)
 }

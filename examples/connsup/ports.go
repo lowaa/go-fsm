@@ -3,17 +3,21 @@
 // pinging and timers are effects the machine asks for, and each outcome comes
 // back to it as an event.
 //
-// Everything outside the process is injected (Dialer, Clock, Store), so tests
-// replace it and never wait for real time.
+// The actor is fsmactor's: it runs the machine on one goroutine, tracks the
+// work, and closes it all down. Everything outside the process is injected
+// (Dialer, Clock, Store), so tests replace it and never wait for real time.
 package connsup
 
 import (
 	"context"
 	"time"
+
+	"github.com/lowaa/go-fsm/fsmactor"
 )
 
-// Conn is a live connection. Close must not block for long: the actor calls
-// it from its own loop.
+// Conn is a live connection. Close must not block for long: Close of the
+// supervisor waits for it, as it runs once the connection's last ping has
+// returned, or as the supervisor shuts down.
 type Conn interface {
 	// Ping must return once ctx is done, with or without an answer. The
 	// supervisor cancels ctx when the ping is no longer wanted, and Close of
@@ -33,17 +37,12 @@ type Dialer interface {
 	Dial(ctx context.Context, addr string) (Conn, error)
 }
 
-// Timer is a pending call from a Clock.
-type Timer interface {
-	// Stop prevents the call and reports whether it did. It is false when the
-	// call already started, so a stopped timer can still deliver.
-	Stop() bool
-}
-
-// Clock is the supervisor's only source of time.
-type Clock interface {
-	AfterFunc(d time.Duration, f func()) Timer
-}
+// Clock is the supervisor's only source of time, which the actor's timers
+// and its retries use. Timer is what it returns.
+type (
+	Clock = fsmactor.Clock
+	Timer = fsmactor.Timer
+)
 
 // Store persists the supervisor's status.
 type Store interface {

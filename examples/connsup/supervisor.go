@@ -5,17 +5,33 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"sync"
 	"time"
 
 	"github.com/lowaa/go-fsm"
+	"github.com/lowaa/go-fsm/fsmactor"
 )
 
 // ErrRunTwice is returned by a second call to Run.
 var ErrRunTwice = errors.New("connsup: Run called twice")
 
-const mailboxSize = 64
+// Saving says what the supervisor does when the Store fails to save a move.
+type Saving int
+
+const (
+	// RefuseTheMove makes a failed save fail the commit: the machine doesn't
+	// move, and the actor holds the event, and every event behind it, and
+	// retries them in order after CommitRetry. What is saved and what is live
+	// never disagree, at the price that the supervisor stands still until the
+	// Store recovers. It is the default.
+	RefuseTheMove Saving = iota
+	// SaveLater lets the machine move although the save failed: the
+	// supervisor marks the status dirty, and rewrites it after CommitRetry,
+	// doubling the wait up to Policy.BackoffCap while the Store stays down.
+	// The supervisor keeps working, at the price that what is saved can lag
+	// behind what is live.
+	SaveLater
+)
 
 // Config is what a Supervisor needs. Only Addr and Dialer are required.
 type Config struct {
@@ -25,10 +41,13 @@ type Config struct {
 	Clock Clock
 	// Store, if set, saves the status as it changes.
 	Store Store
+	// Saving is what a failed save does: RefuseTheMove by default.
+	Saving Saving
 	// Policy's zero fields take their DefaultPolicy values.
 	Policy Policy
-	// CommitRetry is how long to wait before trying again an event whose
-	// move the Store refused. The default is a second.
+	// CommitRetry is how long to wait before saving again after the Store
+	// failed: before retrying the refused events, or rewriting the dirty
+	// status. The default is a second.
 	CommitRetry time.Duration
 	Logger      *slog.Logger
 	// Processed, if set, is called by the actor after each event, once its
@@ -37,13 +56,13 @@ type Config struct {
 }
 
 // Step reports one event the actor handled. Err is nil, or the Store's
-// refusal (fsm.ErrCommit) that made the actor retry the event later. Held is
-// true when the actor didn't fire the event at all, because an earlier one is
-// waiting to be retried and this one must stay behind it.
+// refusal (fsm.ErrCommit) that made the actor hold the event for a retry.
+// Ignored is true when the machine dropped the event on purpose, as it does
+// a stale outcome or a timer that was stopped.
 type Step struct {
-	Event Event
-	Err   error
-	Held  bool
+	Event   Event
+	Err     error
+	Ignored bool
 }
 
 func (c *Config) withDefaults() *Config {
@@ -79,36 +98,34 @@ func (p Policy) withDefaults() Policy {
 	return d
 }
 
-// Supervisor keeps a connection up. It is an actor: Run is its goroutine,
-// the only one that touches the machine, and everything else reaches it
-// through its mailbox.
+type actor = fsmactor.Actor[State, Kind, Event, *Context, Effect]
+
+// Supervisor keeps a connection up. The machine decides, and an fsmactor
+// runs it: one goroutine, the only one that touches the machine, takes the
+// events from a mailbox, and hands the effects to the runner.
 type Supervisor struct {
-	cfg     *Config
-	machine *Machine
-	runner  *runner
-	mailbox chan Event
+	cfg    *Config
+	actor  *actor
+	runner *runner
+	store  *saver
 
-	// saved is the last status the Store accepted. Only the actor reads it.
-	saved *Status
-
-	// held are the events waiting for a retry, in the order the machine must
-	// see them: the refused ones, then those that arrived since. Only the
-	// actor touches it. retrying says a retry is pending, and retryDue is
-	// how its timer tells the actor that it is due.
-	held     []Event
-	retrying bool
-	retryDue chan struct{}
+	// step is the event the actor is handling, as the machine's observer
+	// and commit hook saw it, for Processed. Only the actor touches it, and
+	// started, which says the machine's own start is over.
+	step    Step
+	started bool
 
 	statusMu sync.Mutex
 	status   Status
 
-	lifeMu    sync.Mutex    // guards started and closed
-	started   bool          // Run has been called
-	closed    bool          // Close has been called
-	finished  chan struct{} // closed when Run returns
-	dead      chan struct{} // closed when the actor stops taking events
-	quit      chan struct{} // closed by Close
-	closeOnce sync.Once
+	// fatal is a failure no retry mends, which ends Run. Only the actor
+	// writes it, before it stops the actor.
+	fatal error
+
+	lifeMu   sync.Mutex // guards ran and closed
+	ran      bool
+	closed   bool
+	finished chan struct{} // closed when Run returns
 }
 
 // New makes a supervisor. Call Run to start it.
@@ -118,83 +135,43 @@ func New(cfg *Config) *Supervisor {
 	}
 	c := cfg.withDefaults()
 	s := &Supervisor{
-		cfg:      c,
-		mailbox:  make(chan Event, mailboxSize),
-		retryDue: make(chan struct{}, 1),
-		status:   Status{Phase: PhaseStopped},
+		cfg: c, runner: newRunner(c), status: Status{Phase: PhaseStopped},
 		finished: make(chan struct{}),
-		dead:     make(chan struct{}),
-		quit:     make(chan struct{}),
 	}
-	s.runner = newRunner(c, s.post, s.setStatus)
-	s.machine = NewDefinition().New(NewContext(c.Policy), nil)
-	s.machine.OnCommit(s.commit)
+	s.store = &saver{cfg: c, report: s.refused}
+	m := NewDefinition().New(NewContext(c.Policy), &fsm.Options[State, Event]{Observer: (*observer)(s)})
+	m.OnCommit(s.store.commit)
+	acfg := &fsmactor.Config[State, Kind, Event, *Context, Effect]{
+		Machine: m, Start: Start{}, Runner: s.runner, Clock: c.Clock,
+		OnError: s.onError, AfterEvent: s.afterEvent,
+	}
+	if c.Saving == RefuseTheMove {
+		acfg.Retry = &fsmactor.RetryPolicy{After: c.CommitRetry}
+	}
+	s.actor = fsmactor.New(acfg)
 	return s
 }
 
-// Start asks the supervisor to connect. It returns once the event is queued.
-func (s *Supervisor) Start() { s.post(Start{}) }
+// Start asks the supervisor to connect. It returns once the event is queued,
+// and fails only once the supervisor has stopped: after Close, or once Run
+// has ended.
+func (s *Supervisor) Start() error { return s.post(Start{}) }
 
 // Stop asks the supervisor to disconnect.
-func (s *Supervisor) Stop() { s.post(Stop{}) }
+func (s *Supervisor) Stop() error { return s.post(Stop{}) }
 
-// Status is the latest status the machine announced.
+func (s *Supervisor) post(ev Event) error { return s.actor.Post(context.Background(), ev) }
+
+// Status is the latest status, as of the last event the actor handled.
 func (s *Supervisor) Status() Status {
 	s.statusMu.Lock()
 	defer s.statusMu.Unlock()
 	return s.status
 }
 
-func (s *Supervisor) setStatus(st Status) {
-	s.statusMu.Lock()
-	s.status = st
-	s.statusMu.Unlock()
-}
-
-// post queues an event for the actor, and gives up once the actor is gone or
-// Close was called, so no goroutine is left waiting for a mailbox nobody
-// reads.
-func (s *Supervisor) post(ev Event) {
-	select {
-	case s.mailbox <- ev:
-	case <-s.dead:
-	case <-s.quit:
-	}
-}
-
-// Close stops the supervisor and waits for Run to return, if Run has been
-// called. Nothing it started is left: no goroutine, timer or connection. A Run
-// that comes after Close starts nothing and returns nil at once, so Close
-// never has to wait for a Run that hasn't begun, and no Run can begin behind
-// its back.
-func (s *Supervisor) Close() {
-	s.closeOnce.Do(func() { close(s.quit) })
-	s.lifeMu.Lock()
-	s.closed = true
-	started := s.started
-	s.lifeMu.Unlock()
-	if started {
-		<-s.finished
-	}
-}
-
-// begin claims the one Run. It reports whether Run may go on to start the
-// machine: not when Close came first. Close and begin share a lock, so one of
-// them sees the other, and Close either waits for this Run or this Run starts
-// nothing.
-func (s *Supervisor) begin() (run bool, err error) {
-	s.lifeMu.Lock()
-	defer s.lifeMu.Unlock()
-	if s.started {
-		return false, ErrRunTwice
-	}
-	s.started = true
-	return !s.closed, nil
-}
-
-// Run is the actor's loop. It returns when ctx is done, after Close, or when
-// the machine fails in a way that no retry mends. Either way everything it
-// started has stopped by then.
+// Run is the supervisor's loop. It returns when ctx is done, after Close, or
+// when the machine fails in a way that no retry mends. Either way everything
+// it started has stopped by then, and every connection is closed.
 func (s *Supervisor) Run(ctx context.Context) error {
 	run, err := s.begin()
 	if err != nil {
@@ -202,153 +179,113 @@ func (s *Supervisor) Run(ctx context.Context) error {
 	}
 	defer close(s.finished)
 	if !run {
-		close(s.dead)
 		return nil
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer func() {
-		close(s.dead)
-		cancel()
-		s.runner.close()
-	}()
-	res, err := s.machine.Start(ctx, Start{})
-	s.runner.run(ctx, res.Effects)
-	if err != nil {
-		return fmt.Errorf("connsup: start the machine: %w", err)
-	}
-	return s.loop(ctx)
+	err = s.actor.Run(ctx)
+	// Run returns once the loop has; the work it tracked may still be
+	// finishing, and may still be adding connections.
+	<-s.actor.Done()
+	s.runner.close()
+	return s.outcome(ctx, err)
 }
 
-func (s *Supervisor) loop(ctx context.Context) error {
-	for {
-		var err error
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-s.quit:
-			return nil
-		case <-s.retryDue:
-			err = s.retry(ctx)
-		case ev := <-s.mailbox:
-			err = s.receive(ctx, ev)
-		}
-		if err != nil {
-			return err
-		}
+// begin claims the one Run, and reports whether it may start: not after
+// Close. Close and begin share a lock, so either Close waits for this Run,
+// or this Run starts nothing.
+func (s *Supervisor) begin() (run bool, err error) {
+	s.lifeMu.Lock()
+	defer s.lifeMu.Unlock()
+	if s.ran {
+		return false, ErrRunTwice
 	}
+	s.ran = true
+	return !s.closed, nil
 }
 
-// receive takes an event from the mailbox. While a retry is pending it only
-// queues the event behind the refused ones.
-//
-// Order matters because the events are the user's requests and the machine's
-// answers to them, and the last request wins: a Stop that arrives after a
-// refused Start must still be the last thing the machine sees. Fired first,
-// it would be dropped in Stopped, and the retried Start would then leave the
-// supervisor running although the user last asked it to stop. The same
-// reordering loses a Start that follows a refused Stop.
-func (s *Supervisor) receive(ctx context.Context, ev Event) error {
-	if s.retrying {
-		s.held = append(s.held, ev)
-		s.report(Step{Event: ev, Held: true})
+// outcome is Run's error: the failure that ended it, if there was one;
+// nothing after Close, even if Close interrupted the machine's start; and
+// ctx.Err() itself when ctx ended it.
+func (s *Supervisor) outcome(ctx context.Context, err error) error {
+	s.lifeMu.Lock()
+	closed := s.closed
+	s.lifeMu.Unlock()
+	switch {
+	case s.fatal != nil:
+		return s.fatal
+	case closed || err == nil:
 		return nil
+	case ctx.Err() != nil && errors.Is(err, ctx.Err()):
+		return ctx.Err()
 	}
-	return s.handle(ctx, ev)
+	return fmt.Errorf("connsup: %w", err)
 }
 
-// retry fires the held events in order. If the Store refuses one again, it and
-// the rest wait for the next retry.
-func (s *Supervisor) retry(ctx context.Context) error {
-	s.retrying = false
-	queue := s.held
-	s.held = nil
-	for i, ev := range queue {
-		if s.retrying {
-			s.held = append(s.held, queue[i:]...)
-			return nil
-		}
-		if err := s.handle(ctx, ev); err != nil {
-			return err
-		}
+// Close stops the supervisor and waits for Run to return, if Run has been
+// called. Nothing it started is left: no goroutine, timer or connection. A Run
+// that comes after Close starts nothing and returns nil at once.
+func (s *Supervisor) Close() {
+	s.lifeMu.Lock()
+	s.closed = true
+	ran := s.ran
+	s.lifeMu.Unlock()
+	// Background: Close waits for the dials and pings, which must honour
+	// their contexts (ports.go).
+	_ = s.actor.Close(context.Background())
+	if ran {
+		<-s.finished
 	}
-	return nil
 }
 
-// handle fires one event and starts its effects. They run even when Fire
-// failed: those of the microsteps that completed stand. Only a refused commit
-// is expected, and is retried; any other error means the definition is wrong.
-func (s *Supervisor) handle(ctx context.Context, ev Event) error {
-	res, err := s.machine.Fire(ctx, ev)
-	s.runner.run(ctx, res.Effects)
-	refused := errors.Is(err, fsm.ErrCommit)
-	if refused {
-		s.retryLater(res.Unprocessed)
+// onError is an event's failure that no retry mends: only a refused commit
+// is expected, and that is held for the retry. Anything else means the
+// definition is wrong, so it ends Run.
+func (s *Supervisor) onError(ev Event, err error) {
+	if s.fatal == nil {
+		s.fatal = fmt.Errorf("connsup: fire %v: %w", ev.Kind(), err)
 	}
-	s.report(Step{Event: ev, Err: refusal(err, refused)})
-	if err != nil && !refused {
-		return fmt.Errorf("connsup: fire %v: %w", ev.Kind(), err)
-	}
-	return nil
+	// Stop, not Close: this is the actor's own goroutine.
+	s.actor.Stop()
 }
 
-func refusal(err error, refused bool) error {
-	if refused {
-		return err
+// afterEvent publishes the status, reports the step, and, when saving later,
+// schedules the rewrite of a status the Store failed to save.
+func (s *Supervisor) afterEvent(_ context.Context, v fsm.View[State], c *Context, w *work) {
+	st := statusOf(v.Configuration(), c)
+	s.statusMu.Lock()
+	s.status = st
+	s.statusMu.Unlock()
+	s.store.afterEvent(w)
+	step := s.step
+	s.step = Step{}
+	if !s.started {
+		// The machine's own start: no event the owner sent.
+		s.started = true
+		return
 	}
-	return nil
-}
-
-func (s *Supervisor) report(st Step) {
 	if s.cfg.Processed != nil {
-		s.cfg.Processed(st)
+		s.cfg.Processed(step)
 	}
 }
 
-// retryLater is the owner's side of a refused commit. The machine took no
-// step, and handed back the events it didn't finish, so the owner decides:
-// here, to hold them, and offer them again after a wait, through the Clock so
-// that it is stopped on shutdown and tests don't wait. Events that arrive in
-// the meantime queue behind them (see receive). A timer that went off stale by
-// then is dropped by its guard, so a late retry does no harm.
-func (s *Supervisor) retryLater(events []Event) {
-	s.cfg.Logger.Warn("move refused; will retry", "events", len(events))
-	s.held = slices.Concat(events, s.held)
-	s.retrying = true
-	s.runner.later(s.cfg.CommitRetry, func() {
-		select {
-		case s.retryDue <- struct{}{}:
-		default: // a tick is already waiting
-		}
-	})
+func (s *Supervisor) refused(ev Event, err error) {
+	s.step = Step{Event: ev, Err: fmt.Errorf("%w: %w", fsm.ErrCommit, err)}
 }
 
-// commit saves the status before the move takes effect. It is the "refuse the
-// move" policy: when the Store fails, the machine doesn't move, so what is
-// saved and what is live never disagree, at the price that the supervisor
-// stands still until the Store recovers. A policy of "carry on, save later"
-// would instead return nil here and retry the save itself.
-//
-// It compares with the last saved status, not with c.Before: the owner may
-// have changed the context between Fires.
-func (s *Supervisor) commit(ctx context.Context, c *fsm.Commit[State, Event, *Context]) error {
-	if s.cfg.Store == nil {
-		return nil
-	}
-	st := statusOf(c.To, c.After)
-	if s.saved != nil && *s.saved == st {
-		return nil
-	}
-	if err := s.cfg.Store.Save(ctx, st); err != nil {
-		return fmt.Errorf("save %v: %w", st, err)
-	}
-	s.saved = &st
-	return nil
+// observer records, for Processed, the event the machine handled.
+type observer Supervisor
+
+func (o *observer) Microstep(ev Event, _ []string, _, _ *fsm.Snapshot[State]) {
+	o.step = Step{Event: ev}
 }
 
-func statusOf(to *fsm.Snapshot[State], c *Context) Status {
+func (o *observer) Dropped(ev Event, unhandled bool) {
+	o.step = Step{Event: ev, Ignored: !unhandled}
+}
+
+func statusOf(leaves []State, c *Context) Status {
 	st := Status{Failures: c.Failures}
-	if len(to.Leaves) > 0 {
-		st.Phase = phaseOf[to.Leaves[0]]
+	if len(leaves) > 0 {
+		st.Phase = phaseOf[leaves[0]]
 	}
 	return st
 }

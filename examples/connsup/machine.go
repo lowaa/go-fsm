@@ -36,7 +36,9 @@ var definition = sync.OnceValue(func() *Definition {
 // definition is invalid, which only a change to this package can cause.
 func NewDefinition() *Definition { return definition() }
 
-// phaseOf says what an observer sees in each leaf.
+// phaseOf says what an observer sees in each leaf. The status is read from
+// the configuration and the context after each event, so the machine emits
+// nothing for it.
 var phaseOf = map[State]Phase{
 	Stopped: PhaseStopped, Connecting: PhaseConnecting, Waiting: PhaseWaiting,
 	Connected: PhaseConnected, Healthy: PhaseConnected, Pinging: PhaseConnected, GaveUp: PhaseGaveUp,
@@ -55,7 +57,7 @@ func newSpec() *spec {
 		Root: Root,
 		States: []stateSpec{
 			{ID: Root, Type: fsm.Composite, Initial: Stopped},
-			{ID: Stopped, Parent: Root, Entry: []actionT{notify(Stopped)}},
+			{ID: Stopped, Parent: Root},
 			// Stop leaves Running from any of its states, so the exits of the
 			// states below it are what stop every timer and close the
 			// connection. A Moore machine states what is true of each state,
@@ -63,8 +65,8 @@ func newSpec() *spec {
 			{ID: Running, Parent: Root, Type: fsm.Composite, Initial: Connecting},
 			{
 				ID: Connecting, Parent: Running,
-				Entry: []actionT{notify(Connecting), dial, startTimer(TimerConnect, connectTimeout)},
-				Exit:  []actionT{stopTimer(TimerConnect), cancelDial},
+				Entry: []actionT{dial, startTimer(TimerConnect, connectTimeout)},
+				Exit:  []actionT{stopTimer(TimerConnect)},
 			},
 			{ID: Retry, Parent: Running, Type: fsm.Choice, Branches: []branchSpec{
 				// A choice is a junction: its guards see the context as it
@@ -76,13 +78,12 @@ func newSpec() *spec {
 			}},
 			{
 				ID: Waiting, Parent: Running,
-				Entry: []actionT{notify(Waiting), startTimer(TimerBackoff, backoff)},
+				Entry: []actionT{startTimer(TimerBackoff, backoff)},
 				Exit:  []actionT{stopTimer(TimerBackoff)},
 			},
 			{
 				ID: Connected, Parent: Running, Type: fsm.Composite, Initial: Healthy,
-				Entry: []actionT{notify(Connected)},
-				Exit:  []actionT{closeConn},
+				Exit: []actionT{closeConn},
 			},
 			{
 				ID: Healthy, Parent: Connected,
@@ -92,9 +93,9 @@ func newSpec() *spec {
 			{
 				ID: Pinging, Parent: Connected,
 				Entry: []actionT{ping, startTimer(TimerPingTimeout, pingTimeout)},
-				Exit:  []actionT{stopTimer(TimerPingTimeout), cancelPing},
+				Exit:  []actionT{stopTimer(TimerPingTimeout)},
 			},
-			{ID: GaveUp, Parent: Running, Entry: []actionT{notify(GaveUp)}},
+			{ID: GaveUp, Parent: Running},
 		},
 		Transitions: transitions(),
 	}
@@ -205,13 +206,6 @@ func action(name string, fn func(c *Context, ev Event, o out)) actionT {
 	return actionT{Name: name, Fn: func(_ context.Context, c *Context, ev Event, o out) { fn(c, ev, o) }}
 }
 
-func notify(s State) actionT {
-	p := phaseOf[s]
-	return action("notify "+p.String(), func(c *Context, _ Event, o out) {
-		o.Emit(Notify{Status{Phase: p, Failures: c.Failures}})
-	})
-}
-
 func connectTimeout(c *Context) time.Duration { return c.Policy.ConnectTimeout }
 func pingTimeout(c *Context) time.Duration    { return c.Policy.PingTimeout }
 func heartbeat(c *Context) time.Duration      { return c.Policy.Heartbeat }
@@ -223,10 +217,12 @@ func startTimer(name TimerName, after func(*Context) time.Duration) actionT {
 	})
 }
 
+// stopTimer disarms the timer's generation, which makes its Timeout stale
+// whenever it comes. The timer itself still goes off: the actor's timers
+// can't be stopped, and needn't be.
 func stopTimer(name TimerName) actionT {
-	return action("stop "+string(name)+" timer", func(c *Context, _ Event, o out) {
+	return action("stop "+string(name)+" timer", func(c *Context, _ Event, _ out) {
 		c.Timers.Disarm(name)
-		o.Emit(StopTimer{Name: name})
 	})
 }
 
@@ -238,14 +234,6 @@ var (
 	ping = action("ping", func(c *Context, _ Event, o out) {
 		c.Seq++
 		o.Emit(Ping{Seq: c.Seq, Attempt: c.Attempt})
-	})
-	// The attempt and ping counters only change on entry, so on exit they
-	// still name the work this state asked for.
-	cancelDial = action("cancel the dial", func(c *Context, _ Event, o out) {
-		o.Emit(CancelDial{Attempt: c.Attempt})
-	})
-	cancelPing = action("cancel the ping", func(c *Context, _ Event, o out) {
-		o.Emit(CancelPing{Seq: c.Seq})
 	})
 	closeConn = action("close connection", func(c *Context, _ Event, o out) {
 		o.Emit(CloseConn{Attempt: c.Attempt, Reason: "leaving connected"})
