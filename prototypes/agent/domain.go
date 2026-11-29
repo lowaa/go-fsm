@@ -4,6 +4,7 @@ package agent
 
 import (
 	"context"
+	"slices"
 
 	"github.com/lowaa/go-fsm/prototypes/fsm"
 )
@@ -131,6 +132,14 @@ type Ctx struct {
 	OpenAsks int
 	Pending  []string
 	Turns    int
+}
+
+// Clone copies deeply: a shared Pending would let an aborted microstep's
+// actions reach the live context.
+func (c *Ctx) Clone() *Ctx {
+	d := *c
+	d.Pending = slices.Clone(c.Pending)
+	return &d
 }
 
 type (

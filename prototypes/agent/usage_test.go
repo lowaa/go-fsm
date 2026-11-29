@@ -25,11 +25,13 @@ type actor struct {
 
 func newActor(ctx context.Context, def *definition, c *Ctx, st store) (*actor, error) {
 	m := def.New(c, nil)
-	m.OnCommit(func(ctx context.Context, from, to *snapshot, ev Event) error {
+	m.OnCommit(func(ctx context.Context, c *fsm.Commit[State, Event, *Ctx]) error {
 		// This owner refuses the move when the save fails: the microstep is
 		// aborted, and its event comes back in Unprocessed. slop-bot would
 		// rather mark the record dirty, rewrite it later and return nil.
-		return st.Save(ctx, to)
+		// It would compare c.After with the record it last wrote, to tell
+		// whether the context needs writing too.
+		return st.Save(ctx, c.To)
 	})
 	a := &actor{m: m, store: st}
 	res, err := m.Start(ctx, Spawned{})
@@ -95,4 +97,17 @@ func TestPrototypeDrainEmitsStop(t *testing.T) {
 func TestPrototypeDefinitionBuilds(t *testing.T) {
 	_, err := Define()
 	require.NoError(t, err)
+}
+
+// The shape of what fsmtest.AssertDeepClone will check by reflection: a
+// change to the clone must not reach the original.
+func TestCtxCloneIsDeep(t *testing.T) {
+	c := &Ctx{Ticket: TicketInProgress, OpenAsks: 1, Pending: []string{"a"}, Turns: 2}
+	d := c.Clone()
+	require.Equal(t, c, d)
+
+	d.Pending[0] = "changed"
+	d.Pending = append(d.Pending, "b")
+	d.Turns++
+	assert.Equal(t, &Ctx{Ticket: TicketInProgress, OpenAsks: 1, Pending: []string{"a"}, Turns: 2}, c)
 }
