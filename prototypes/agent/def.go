@@ -58,6 +58,7 @@ func Define() (*definition, error) {
 		Transitions: []transition{
 			{From: Starting, On: KindTurnStarted, To: PickBusy},
 			{From: Between, On: KindTurnStarted, To: PickBusy},
+			{From: Running, On: KindTell, Type: fsm.Internal, Do: []action{queue}}, // before a turn: queued, not unhandled
 			{From: Between, On: KindTell, Type: fsm.Internal, Do: []action{queue, deliver}},
 			{From: Busy, On: KindTell, Type: fsm.Internal, Do: []action{steer}},
 			{From: Busy, On: KindTurnEnded, To: Settle, Do: []action{countTurn}},

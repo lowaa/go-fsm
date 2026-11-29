@@ -25,8 +25,18 @@ type Out[State comparable, Event, Effect any] interface {
 	Emit(f Effect)
 }
 
-type Action[State comparable, Event, Ctx, Effect any] func(ctx context.Context, c Ctx, ev Event, out Out[State, Event, Effect])
-type Guard[State comparable, Event, Ctx any] func(c Ctx, ev Event, in View[State]) bool
+// Action is named, like Guard, so the diagram, the listing and the observer
+// can show it: Go has no usable name for a closure.
+type Action[State comparable, Event, Ctx, Effect any] struct {
+	Name string
+	Fn   func(ctx context.Context, c Ctx, ev Event, out Out[State, Event, Effect])
+}
+
+// Guard is named for the same reason. A zero Guard means none.
+type Guard[State comparable, Event, Ctx any] struct {
+	Name string
+	Fn   func(c Ctx, ev Event, in View[State]) bool
+}
 
 type StateType int
 
@@ -42,7 +52,9 @@ const (
 type TransitionType int
 
 const (
-	External TransitionType = iota
+	// Normal is the default: local when its target is inside a composite
+	// source, as SCXML's type="internal" (docs/design.md, Transition domains).
+	Normal TransitionType = iota
 	Internal
 	Reenter
 	Ignore
@@ -97,8 +109,24 @@ type Snapshot[State comparable] struct {
 	History map[State][]State
 }
 
-type Result[Effect any] struct {
-	Effects []Effect
+// Result is what a Start or Fire produced. Unprocessed holds, in order, the
+// events not handled when an error stopped the run.
+type Result[Event, Effect any] struct {
+	Effects     []Effect
+	Unprocessed []Event
+}
+
+// Options tunes a machine; nil means the defaults.
+type Options[State comparable, Event any] struct {
+	MaxChain int // raised events per Fire; default 64
+	Observer Observer[State, Event]
+}
+
+// Observer is a sketch: it is told of each microstep, and of events that were
+// ignored or unhandled.
+type Observer[State comparable, Event any] interface {
+	Microstep(ev Event, transitions []string, from, to *Snapshot[State])
+	Dropped(ev Event, unhandled bool)
 }
 
 type CommitFunc[State comparable, Event any] func(ctx context.Context, from, to *Snapshot[State], ev Event) error
@@ -107,11 +135,11 @@ type Definition[State, Kind comparable, Event HasKind[Kind], Ctx, Effect any] st
 
 // Receivers use short type parameter names; godoc shows the declarations'.
 
-func (d *Definition[S, K, E, C, F]) New(c C) *Machine[S, K, E, C, F] {
+func (d *Definition[S, K, E, C, F]) New(c C, opts *Options[S, E]) *Machine[S, K, E, C, F] {
 	return &Machine[S, K, E, C, F]{}
 }
 
-func (d *Definition[S, K, E, C, F]) Restore(c C, snap *Snapshot[S]) (*Machine[S, K, E, C, F], error) {
+func (d *Definition[S, K, E, C, F]) Restore(c C, snap *Snapshot[S], opts *Options[S, E]) (*Machine[S, K, E, C, F], error) {
 	return &Machine[S, K, E, C, F]{}, nil
 }
 
@@ -122,8 +150,16 @@ type Machine[State, Kind comparable, Event HasKind[Kind], Ctx, Effect any] struc
 
 func (m *Machine[S, K, E, C, F]) OnCommit(f CommitFunc[S, E]) {}
 
-func (m *Machine[S, K, E, C, F]) Fire(ctx context.Context, ev E) (*Result[F], error) {
-	return &Result[F]{}, nil
+// Start enters the initial configuration as a microstep of its own, with ev
+// as the event its entry actions see.
+func (m *Machine[S, K, E, C, F]) Start(ctx context.Context, ev E) (*Result[E, F], error) {
+	return &Result[E, F]{}, nil
+}
+
+// Fire runs ev, and the events it raises, to completion. The result is never
+// nil: it holds the effects of the microsteps that completed, even on error.
+func (m *Machine[S, K, E, C, F]) Fire(ctx context.Context, ev E) (*Result[E, F], error) {
+	return &Result[E, F]{}, nil
 }
 
 func (m *Machine[S, K, E, C, F]) Is(s S) bool            { return false }
@@ -138,6 +174,8 @@ var (
 	ErrConflict        = errors.New("fsm: conflicting transitions")
 	ErrCommit          = errors.New("fsm: commit failed")
 	ErrLivelock        = errors.New("fsm: raised-event chain too long")
-	ErrReentrant       = errors.New("fsm: Fire called from an action")
+	ErrReentrant       = errors.New("fsm: Fire or Start called from inside the machine")
 	ErrInvalidSnapshot = errors.New("fsm: invalid snapshot")
+	ErrNotStarted      = errors.New("fsm: Fire before Start")
+	ErrStarted         = errors.New("fsm: already started")
 )

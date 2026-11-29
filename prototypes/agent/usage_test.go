@@ -23,30 +23,45 @@ type actor struct {
 	store store
 }
 
-func newActor(def *definition, c *Ctx, st store) *actor {
-	m := def.New(c)
+func newActor(ctx context.Context, def *definition, c *Ctx, st store) (*actor, error) {
+	m := def.New(c, nil)
 	m.OnCommit(func(ctx context.Context, from, to *snapshot, ev Event) error {
-		// A failed save aborts the microstep: no action has run.
+		// This owner refuses the move when the save fails: the microstep is
+		// aborted, and its event comes back in Unprocessed. slop-bot would
+		// rather mark the record dirty, rewrite it later and return nil.
 		return st.Save(ctx, to)
 	})
-	return &actor{m: m, store: st}
+	a := &actor{m: m, store: st}
+	res, err := m.Start(ctx, Spawned{})
+	a.run(res)
+	if err != nil {
+		return nil, fmt.Errorf("agent: start: %w", err)
+	}
+	return a, nil
 }
 
 func (a *actor) handle(ctx context.Context, ev Event) error {
 	res, err := a.m.Fire(ctx, ev)
 	// Effects of committed microsteps come back even alongside an error.
+	a.run(res)
+	if err != nil {
+		// res.Unprocessed holds the events that weren't handled, in order:
+		// requeue them at the front of the inbox, or drop them if the error
+		// means the agent is finished.
+		return fmt.Errorf("agent: %w", err)
+	}
+	return nil
+}
+
+func (a *actor) run(res *fsm.Result[Event, Effect]) {
 	for _, f := range res.Effects {
 		switch f := f.(type) {
 		case StopConversation:
-			// Runs off the loop; posts Stopped or StopFailed back.
+			// Runs off the loop; posts Stopped back when it has.
 			_ = f
 		case Deliver, Steer, NotifyUser:
 		}
 	}
-	if err != nil {
-		return fmt.Errorf("agent: %w", err)
-	}
-	return nil
 }
 
 type fakeStore struct{ saved []*snapshot }
@@ -64,14 +79,15 @@ func TestPrototypeDrainEmitsStop(t *testing.T) {
 	def, err := Define()
 	require.NoError(t, err)
 	st := &fakeStore{}
-	a := newActor(def, &Ctx{Ticket: TicketInProgress}, st)
+	a, err := newActor(context.Background(), def, &Ctx{Ticket: TicketInProgress}, st)
+	require.NoError(t, err)
 
 	res, err := a.m.Fire(context.Background(), Drain{})
 	require.NoError(t, err)
 	assert.Equal(t, []Effect{StopConversation{Force: false}}, res.Effects)
 	assert.True(t, a.m.Is(Draining))
 	assert.True(t, a.m.Is(Starting), "the other regions don't move")
-	assert.Len(t, st.saved, 1)
+	assert.Len(t, st.saved, 2, "the start, then the drain")
 
 	require.NoError(t, a.handle(context.Background(), Tell{From: "user", Text: "status?"}))
 }

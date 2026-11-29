@@ -2,7 +2,7 @@
 
 This prototype tries out the API in `docs/design.md` in real Go. Everything compiles, but there is no engine: every library body is a stub.
 
-- `fsm/`: the API: specs, events, guards, actions, the `View`, `Definition`, `Machine`, snapshots and errors
+- `fsm/`: the API: specs, events, named guards and actions, the `View`, `Options`, `Start`, `Definition`, `Machine`, snapshots and errors
 - `agent/`: a cut-down slop-bot agent written against it
   - `domain.go`: its types, guards and actions
   - `def.go`: its definition, as a `Spec`
@@ -20,6 +20,6 @@ The round also led to:
 
 ## Notes
 
-- **Reading an event's fields.** Events are a sum type, so a guard on `TurnEnded` has to assert the event's type. The five-line `on` helper in `domain.go` narrows a guard to one event type. The library can't export it with type inference, so the docs should show the pattern instead.
+- **Reading an event's fields.** Events are a sum type, so a guard on `TurnEnded` has to assert the event's type. The `on` helper in `domain.go` narrows a named guard to one event type. The library can't export it with type inference, so the docs should show the pattern instead.
 - **History needs its parent to be exited.** `Held` is a sibling of `Running`, which holds the history state, not of the states it interrupts: `Activity{Running{..., RunningH}, Held}`.
 - **Receivers use short type parameter names** (`func (m *Machine[S, K, E, C, F])`). The declarations, which godoc shows, use the descriptive names.
