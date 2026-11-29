@@ -105,6 +105,8 @@ func TestExhaustInvariantFailsOnAContextReachedAfterEvents(t *testing.T) {
 	require.Len(t, inv, 2, "the tick that made N 2, and the done fired with it")
 	assert.Equal(t, ev("tick"), inv[0].Event)
 	assert.Equal(t, []string{"A"}, inv[0].Snapshot.Leaves)
+	require.NotNil(t, inv[0].Reached)
+	assert.Equal(t, []string{"A"}, inv[0].Reached.Leaves)
 	assert.ErrorIs(t, inv[0].Err, errBadCounter)
 	assert.False(t, IsUnhandled(inv[0]), "IsUnhandled must not hide it")
 }
@@ -174,4 +176,21 @@ func TestExhaustObserverSeesNothingFromRestore(t *testing.T) {
 	assert.Empty(t, r.Problems)
 	assert.Equal(t, []string{"B"}, r.Visited)
 	assert.Empty(t, log.events)
+}
+
+// A configuration that breaks the invariant is reported once, by what
+// reached it, not again by each event that leaves it broken.
+func TestExhaustReportsABrokenConfigurationOnce(t *testing.T) {
+	r := Exhaust(counting(t), &Exploration[string, ev, *tctx]{
+		From: []Seed[string, *tctx]{seedAt("A", 1)}, Events: []ev{"tick", "tick"},
+		Invariant: func(_ fsm.View[string], c *tctx) error {
+			if c.N >= 2 {
+				return errBadCounter
+			}
+			return nil
+		},
+	})
+	require.Len(t, r.Problems, 1)
+	assert.Equal(t, ev("tick"), r.Problems[0].Event, "the first tick; the second reaches the same configuration")
+	assert.Equal(t, []string{"A"}, r.Problems[0].Reached.Leaves)
 }

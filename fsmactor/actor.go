@@ -59,7 +59,9 @@ type Config[State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.Cloner[Ctx]
 type Handled[State comparable, Event, Ctx any] struct {
 	Event Event
 	// Err is the Fire's error, or Start's. Unless Held, it is also the
-	// call's reply, or OnError's for a Post.
+	// call's reply, or OnError's for a Post, with one exception: a commit
+	// refused as Close began can't be held, so its call is answered
+	// ErrDropped, and a Post's error goes nowhere.
 	Err error
 	// Held is set when Err is a refused commit and Config.Retry holds the
 	// event to try again, so the error isn't final.

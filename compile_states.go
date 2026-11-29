@@ -103,7 +103,7 @@ func (b *builder[S, K, E, C, F]) compileChoice(n *node[S, E, C, F]) {
 		}
 		name := br.Name
 		if name == "" {
-			name = fmt.Sprintf("%v --> %v", n.id, br.To)
+			name = fmt.Sprintf("%v --%d--> %v", n.id, j+1, br.To)
 		}
 		to := b.lookup(br.To, "branch target", owner)
 		n.branches = append(n.branches, branch[S, E, C, F]{spec: &n.spec.Branches[j], when: br.When, to: to, name: name})

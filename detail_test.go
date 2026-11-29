@@ -72,7 +72,7 @@ func TestTakenNamesTheBranches(t *testing.T) {
 		taken []string
 	}{
 		"one choice":  {0, "Done", []string{"clean"}},
-		"two choices": {1, "Idle", []string{"Route --> Route2", "retry"}},
+		"two choices": {1, "Idle", []string{"Route --2--> Route2", "retry"}},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {

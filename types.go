@@ -147,7 +147,8 @@ type StateSpec[State comparable, Event, Ctx, Effect any] struct {
 // choice.
 type BranchSpec[State comparable, Event, Ctx, Effect any] struct {
 	// Name is optional: it labels the branch in the diagram, the listing and
-	// Commit.Taken, which otherwise call it "Choice --> To". It can't contain
+	// Commit.Taken, which otherwise call it "Choice --N--> To", N its number
+	// from 1, so two branches to one target differ. It can't contain
 	// a line break.
 	Name string
 	When Guard[State, Event, Ctx]

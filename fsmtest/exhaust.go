@@ -18,14 +18,19 @@ import (
 //
 // A Seed that failed to restore is a Problem with the seed's Snapshot, a zero
 // Event and the Restore error. A failed Exploration.Invariant is a Problem
-// whose Err wraps ErrInvariant, whose Event is the event that produced the
-// machine checked, and whose Snapshot is the configuration that event was
-// fired in; for the machine Start reaches the Event is Start's, and for a seed
-// it is a zero Event, and the Snapshot is the configuration reached.
+// whose Err wraps ErrInvariant, whose Event is the first event found to reach
+// the configuration that breaks it, and whose Snapshot is the configuration
+// that event was fired in; for the machine Start reaches the Event is Start's,
+// and for a seed it is a zero Event, and the Snapshot is the configuration
+// reached. Each configuration that breaks it is reported once, by the first
+// event that reaches it, not again by every event that leaves it as it is.
 type Problem[State comparable, Event any] struct {
 	Snapshot *fsm.Snapshot[State]
 	Event    Event
 	Err      error
+	// Reached is the configuration that broke the invariant, for a failed
+	// Exploration.Invariant; nil otherwise.
+	Reached *fsm.Snapshot[State]
 }
 
 // Report is what Exhaust found.
@@ -53,7 +58,8 @@ type Seed[State comparable, Ctx any] struct {
 // accepts.
 type Exploration[State comparable, Event, Ctx any] struct {
 	// NewCtx makes the context the first machine starts with. When nil and
-	// From is set, Start is skipped and only the seeds are explored. Each
+	// From is set, Start is skipped and only the seeds are explored; one of
+	// the two must be set. Each
 	// configuration reached carries the context the event that reached it
 	// produced, so states reached only after the context changes are
 	// explored.
@@ -107,7 +113,7 @@ type Exploration[State comparable, Event, Ctx any] struct {
 func Exhaust[State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.Cloner[Ctx], Effect any](
 	def *fsm.Definition[State, Kind, Event, Ctx, Effect], x *Exploration[State, Event, Ctx]) *Report[State, Event] {
 	ex := &explorer[State, Kind, Event, Ctx, Effect]{
-		def: def, x: x, seen: map[string]bool{}, visited: map[State]bool{}, report: &Report[State, Event]{},
+		def: def, x: x, seen: map[string]bool{}, broken: map[string]bool{}, visited: map[State]bool{}, report: &Report[State, Event]{},
 		index: map[State]uint64{},
 	}
 	if x.Observer != nil {
@@ -196,10 +202,13 @@ type item[S comparable, C any] struct {
 }
 
 type explorer[S, K comparable, E fsm.HasKind[K], C fsm.Cloner[C], F any] struct {
-	def     *fsm.Definition[S, K, E, C, F]
-	x       *Exploration[S, E, C]
-	opts    *fsm.Options[S, E]
-	seen    map[string]bool
+	def  *fsm.Definition[S, K, E, C, F]
+	x    *Exploration[S, E, C]
+	opts *fsm.Options[S, E]
+	seen map[string]bool
+	// broken holds the keys of configurations whose invariant failure was
+	// reported, so each is reported once.
+	broken  map[string]bool
 	visited map[S]bool
 	queue   []item[S, C]
 	report  *Report[S, E]
@@ -215,19 +224,22 @@ type explorer[S, K comparable, E fsm.HasKind[K], C fsm.Cloner[C], F any] struct 
 func (x *explorer[S, K, E, C, F]) enqueue(m *fsm.Machine[S, K, E, C, F], from *fsm.Snapshot[S], ev E) {
 	n := x.normalise(m.Snapshot())
 	ctx := m.Context().Clone()
-	if x.x.Invariant != nil {
-		if err := x.x.Invariant(m, ctx); err != nil {
-			if from == nil {
-				from = n
-			}
-			x.report.Problems = append(x.report.Problems, Problem[S, E]{Snapshot: from, Event: ev, Err: fmt.Errorf("%w: %w", ErrInvariant, err)})
-		}
-	}
 	k := x.key(n)
 	if x.x.Key != nil {
 		// The structured part of the key is self-delimiting, so appending the
 		// context's key cannot collide with another configuration's.
 		k += x.x.Key(ctx)
+	}
+	if x.x.Invariant != nil && !x.broken[k] {
+		if err := x.x.Invariant(m, ctx); err != nil {
+			x.broken[k] = true
+			if from == nil {
+				from = n
+			}
+			x.report.Problems = append(x.report.Problems, Problem[S, E]{
+				Snapshot: from, Event: ev, Reached: n, Err: fmt.Errorf("%w: %w", ErrInvariant, err),
+			})
+		}
 	}
 	if !x.seen[k] {
 		x.seen[k] = true
