@@ -173,3 +173,41 @@ func TestTheReportCountsConfigurationsAndEvents(t *testing.T) {
 	})
 	assert.Equal(t, 9, r.Events, "EventsFor's count too")
 }
+
+// A Start that fails doesn't stop the seeds being explored.
+func TestSeedsAreExploredWhenStartFails(t *testing.T) {
+	r := Exhaust(raising(t), &Exploration[string, ev, *tctx, string]{
+		NewCtx: newCtx, Start: ev("start"), Events: []ev{"loop"},
+		From: []Seed[string, *tctx]{{Snapshot: &fsm.Snapshot[string]{Leaves: []string{"A"}}, Ctx: &tctx{}}},
+	})
+	require.NotEmpty(t, r.Problems)
+	assert.ErrorIs(t, r.Problems[0].Err, fsm.ErrLivelock, "Start's")
+	assert.Equal(t, 1, r.Configurations, "the seed, explored all the same")
+}
+
+// When workers panic in several configurations of one batch, the caller
+// gets the panic of the first in exploration order, as one goroutine would.
+func TestTheFirstPanicReachesTheCaller(t *testing.T) {
+	panicky := func(_ context.Context, _ *tctx, _ ev, o fsm.Out[string, ev, string]) {
+		panic(o.Configuration()[0])
+	}
+	def, err := fsm.Define(&fsm.Spec[string, string, ev, *tctx, string]{
+		Root: "Root",
+		States: []fsm.StateSpec[string, ev, *tctx, string]{
+			{ID: "Root", Type: fsm.Composite, Initial: "A"},
+			{ID: "A", Parent: "Root"}, {ID: "B", Parent: "Root"}, {ID: "C", Parent: "Root"}, {ID: "D", Parent: "Root"},
+		},
+		Transitions: []fsm.TransitionSpec[string, string, ev, *tctx, string]{
+			{From: "A", On: "b", To: "B"}, {From: "A", On: "c", To: "C"}, {From: "A", On: "d", To: "D"},
+			{From: "B", On: "x", Type: fsm.Internal, Do: []tact{{Name: "panic", Fn: panicky}}},
+			{From: "C", On: "x", Type: fsm.Internal, Do: []tact{{Name: "panic", Fn: panicky}}},
+			{From: "D", On: "x", Type: fsm.Internal, Do: []tact{{Name: "panic", Fn: panicky}}},
+		},
+	})
+	require.NoError(t, err)
+	for range 50 { // the workers race; the answer mustn't
+		assert.PanicsWithValue(t, "B", func() {
+			Exhaust(def, &Exploration[string, ev, *tctx, string]{NewCtx: newCtx, Events: []ev{"b", "c", "d", "x"}, Workers: 8})
+		})
+	}
+}
