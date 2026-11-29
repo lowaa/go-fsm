@@ -126,7 +126,9 @@ type Exploration[State comparable, Event, Ctx, Effect any] struct {
 	// Step, when set, is checked after every event that succeeded, Start's
 	// included, with the event and the effects it gave: for rules about what
 	// a step does rather than where it lands, such as "no step emits Finish
-	// twice". A failure is a Problem whose Err wraps ErrInvariant.
+	// twice". A failure is a Problem whose Err wraps ErrInvariant. The
+	// Step's context is the one the exploration goes on with, so the check
+	// must not change it.
 	Step func(s *Step[State, Event, Ctx, Effect]) error
 	// OnCommit, when set, is the commit hook of every machine Exhaust makes,
 	// to run the owner's hook, such as its mapping from a commit to a stored
