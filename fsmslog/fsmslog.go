@@ -12,7 +12,7 @@ import (
 
 // Observer is an fsm.Observer that writes each microstep and each dropped
 // event to a logger. Build one with New.
-type Observer[S comparable, K comparable, E fsm.HasKind[K]] struct {
+type Observer[State, Kind comparable, Event fsm.HasKind[Kind]] struct {
 	logger *slog.Logger
 	level  slog.Level
 	attrs  []any
@@ -45,7 +45,7 @@ func WithAttrs(attrs ...slog.Attr) Option {
 // New returns an Observer that logs to logger. The logger is always the one
 // passed in, never slog's default. Its type parameters can't be inferred from
 // the arguments, so name them: fsmslog.New[State, Kind, Event](logger).
-func New[S comparable, K comparable, E fsm.HasKind[K]](logger *slog.Logger, opts ...Option) *Observer[S, K, E] {
+func New[State, Kind comparable, Event fsm.HasKind[Kind]](logger *slog.Logger, opts ...Option) *Observer[State, Kind, Event] {
 	if logger == nil {
 		panic("fsmslog: New needs a logger") // at construction, not at the first log line
 	}
@@ -53,7 +53,7 @@ func New[S comparable, K comparable, E fsm.HasKind[K]](logger *slog.Logger, opts
 	for _, o := range opts {
 		o(c)
 	}
-	return &Observer[S, K, E]{logger: logger, level: c.level, attrs: c.attrs}
+	return &Observer[State, Kind, Event]{logger: logger, level: c.level, attrs: c.attrs}
 }
 
 var _ fsm.Observer[int, fsm.HasKind[int]] = (*Observer[int, int, fsm.HasKind[int]])(nil)

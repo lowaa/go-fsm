@@ -71,12 +71,12 @@ type Exploration[State comparable, Event, Ctx any] struct {
 // Problem (fsm's ErrAmbiguous, ErrConflict and ErrUnhandled among them), and
 // queues each new configuration, with its context, that the event reaches.
 // The order of configurations and events makes the result deterministic.
-func Exhaust[S, K comparable, E fsm.HasKind[K], C fsm.Cloner[C], F any](
-	def *fsm.Definition[S, K, E, C, F], x *Exploration[S, E, C]) *Report[S, E] {
-	ex := &explorer[S, K, E, C, F]{def: def, x: x, seen: map[string]bool{}, visited: map[S]bool{}, report: &Report[S, E]{}}
+func Exhaust[State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.Cloner[Ctx], Effect any](
+	def *fsm.Definition[State, Kind, Event, Ctx, Effect], x *Exploration[State, Event, Ctx]) *Report[State, Event] {
+	ex := &explorer[State, Kind, Event, Ctx, Effect]{def: def, x: x, seen: map[string]bool{}, visited: map[State]bool{}, report: &Report[State, Event]{}}
 	m := def.New(x.NewCtx(), nil)
 	if _, err := m.Start(context.Background(), x.Start); err != nil {
-		ex.report.Problems = append(ex.report.Problems, Problem[S, E]{Event: x.Start, Err: err})
+		ex.report.Problems = append(ex.report.Problems, Problem[State, Event]{Event: x.Start, Err: err})
 		return ex.report
 	}
 	ex.enqueue(m)
@@ -92,8 +92,8 @@ func Exhaust[S, K comparable, E fsm.HasKind[K], C fsm.Cloner[C], F any](
 // AssertExhaustive fails t for each Problem Exhaust finds that none of
 // x.Allow accepts, and for each state in x.Reach that wasn't visited. It
 // returns true when there were none.
-func AssertExhaustive[S, K comparable, E fsm.HasKind[K], C fsm.Cloner[C], F any](
-	t testing.TB, def *fsm.Definition[S, K, E, C, F], x *Exploration[S, E, C]) bool {
+func AssertExhaustive[State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.Cloner[Ctx], Effect any](
+	t testing.TB, def *fsm.Definition[State, Kind, Event, Ctx, Effect], x *Exploration[State, Event, Ctx]) bool {
 	t.Helper()
 	ok := true
 	r := Exhaust(def, x)
@@ -102,13 +102,13 @@ func AssertExhaustive[S, K comparable, E fsm.HasKind[K], C fsm.Cloner[C], F any]
 			continue
 		}
 		ok = false
-		leaves := []S(nil)
+		leaves := []State(nil)
 		if p.Snapshot != nil {
 			leaves = p.Snapshot.Leaves
 		}
 		t.Errorf("event %v in %v: %v", p.Event, leaves, p.Err)
 	}
-	seen := map[S]bool{}
+	seen := map[State]bool{}
 	for _, s := range r.Visited {
 		seen[s] = true
 	}
@@ -121,7 +121,7 @@ func AssertExhaustive[S, K comparable, E fsm.HasKind[K], C fsm.Cloner[C], F any]
 	return ok
 }
 
-func allowed[S comparable, E any](allow []func(Problem[S, E]) bool, p Problem[S, E]) bool {
+func allowed[State comparable, Event any](allow []func(Problem[State, Event]) bool, p Problem[State, Event]) bool {
 	for _, f := range allow {
 		if f(p) {
 			return true
@@ -132,7 +132,7 @@ func allowed[S comparable, E any](allow []func(Problem[S, E]) bool, p Problem[S,
 
 // IsUnhandled is an allow func for AssertExhaustive: it accepts the problems
 // that are an ErrUnhandled.
-func IsUnhandled[S comparable, E any](p Problem[S, E]) bool {
+func IsUnhandled[State comparable, Event any](p Problem[State, Event]) bool {
 	return errors.Is(p.Err, fsm.ErrUnhandled)
 }
 
