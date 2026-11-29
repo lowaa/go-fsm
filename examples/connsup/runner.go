@@ -61,6 +61,8 @@ func (r *runner) Run(_ context.Context, f Effect, w *work) {
 	case CloseConn:
 		r.closeConn(f, w)
 	case StartTimer:
+		// The machine stops a timer before arming it again, as every exit
+		// emits StopTimer; this keeps one timer per name regardless.
 		r.stopTimer(f.Name)
 		r.timers[f.Name] = w.After(f.After, Timeout{Timer: f.Name, Gen: f.Gen})
 	case StopTimer:

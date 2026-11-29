@@ -143,9 +143,14 @@ type Pending struct{ stop func() bool }
 // Stop prevents the timer's call, and reports whether it did. It is false
 // when the timer has fired or begun, or the actor has closed. An After's
 // event may then be in the mailbox already, which is why the machine still
-// guards against stale timeouts. Stop is safe from any goroutine, and more
-// than once.
-func (p *Pending) Stop() bool { return p.stop() }
+// guards against stale timeouts. Stop is safe from any goroutine, more than
+// once, and on a nil or zero Pending, which stops nothing.
+func (p *Pending) Stop() bool {
+	if p == nil || p.stop == nil { // the zero value, as an owner's field starts
+		return false
+	}
+	return p.stop()
+}
 
 // Later runs fn after d on the actor's clock: owner-side work, such as
 // rewriting a record a commit hook couldn't save, after a backoff. fn runs on

@@ -111,3 +111,62 @@ func TestRetryWaitDoesntOverflow(t *testing.T) {
 	assert.Equal(t, time.Duration(1)<<62, a.nextRetryWait())
 	assert.Equal(t, time.Duration(1<<63-1), a.nextRetryWait(), "capped at the largest wait, not wrapped negative")
 }
+
+func TestStopAZeroPending(t *testing.T) {
+	var p Pending
+	assert.False(t, p.Stop())
+	var np *Pending
+	assert.False(t, np.Stop())
+}
+
+func TestRetryWaits(t *testing.T) {
+	waits := func(p *RetryPolicy, n int) []time.Duration {
+		a := &actorT{cfg: config{Retry: p}}
+		out := make([]time.Duration, n)
+		for i := range out {
+			out[i] = a.nextRetryWait()
+		}
+		return out
+	}
+	assert.Equal(t, []time.Duration{1, 1, 2, 3, 5, 7}, waits(&RetryPolicy{After: 1, Factor: 1.5}, 6),
+		"a tiny After still grows, as each wait comes from the count")
+	assert.Equal(t, []time.Duration{time.Second, time.Second}, waits(&RetryPolicy{After: 2 * time.Second, Factor: 2, Max: time.Second}, 2),
+		"Max caps the first wait too")
+	assert.Equal(t, []time.Duration{0, 0}, waits(&RetryPolicy{After: -time.Second, Factor: 2}, 2), "a negative After is 0")
+}
+
+// A raised event's refusal backs off like any other.
+func TestRetryBacksOffForARaisedEvent(t *testing.T) {
+	r := newRig(t, withBackoff(&RetryPolicy{After: time.Second, Factor: 2})).run()
+	r.store.refuseNext("x+", 2)
+	res := r.call(context.Background(), callOf(kChain, "x"))
+	r.next()
+	require.Equal(t, []time.Duration{time.Second}, r.clock.Pending())
+	r.clock.Advance(time.Second)
+	r.next()
+	require.Equal(t, []time.Duration{2 * time.Second}, r.clock.Pending())
+	r.clock.Advance(2 * time.Second)
+	require.NoError(t, recv(t, res, "reply").err)
+	r.committed("x", "x+")
+}
+
+// When a retry's first held event goes through and the next is refused, the
+// refusals aren't in a row: the wait starts from After again.
+func TestRetryWaitResetsWithinAHeldBatch(t *testing.T) {
+	r := newRig(t, withBackoff(&RetryPolicy{After: time.Second, Factor: 2})).run()
+	r.store.refuseNext("a", 2)
+	r.post(note("a"))
+	r.next()
+	r.post(note("b"))
+	r.clock.Advance(time.Second)
+	r.next()
+	require.Equal(t, []time.Duration{2 * time.Second}, r.clock.Pending(), "a again, in a row")
+	r.store.refuseNext("b", 1)
+	r.clock.Advance(2 * time.Second)
+	r.next() // a goes through
+	r.next() // b is refused
+	assert.Equal(t, []time.Duration{time.Second}, r.clock.Pending())
+	r.clock.Advance(time.Second)
+	r.next()
+	r.committed("a", "b")
+}

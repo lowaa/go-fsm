@@ -89,6 +89,7 @@ func TestSaveLaterSupersededRewriteIsStale(t *testing.T) {
 	r.tried(Status{Phase: PhaseStopped}) // dirty; its rewrite is due at testRetry
 	rewrite := r.clock.Last()
 	r.clock.Advance(testRetry / 2)
+	rewrite.Stop() // the clock begins the call, so the saver's Stop will lose the race
 
 	r.store.failWith(nil)
 	r.start()

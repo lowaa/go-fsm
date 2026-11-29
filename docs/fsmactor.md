@@ -149,15 +149,15 @@ type Pending struct{ /* unexported */ }
 // Stop prevents the timer's call, and reports whether it did. It is false
 // when the timer has fired or begun, or the actor has closed. An After's
 // event may then be in the mailbox already, which is why the machine still
-// guards against stale timeouts. Stop is safe from any goroutine, and more
-// than once.
+// guards against stale timeouts. Stop is safe from any goroutine, more than
+// once, and on a nil or zero Pending, which stops nothing.
 func (p *Pending) Stop() bool
 
 // RetryPolicy is how a refused commit is retried.
 type RetryPolicy struct {
     After  time.Duration // the wait before the first retry
     Factor float64       // each further refusal in a row multiplies the wait; below 1 means 1: a fixed wait
-    Max    time.Duration // the longest wait; 0: no cap
+    Max    time.Duration // caps every wait, the first included; 0: no cap
 }
 
 // Reply answers a call. An effect value implementing Replier is routed to the
@@ -234,7 +234,7 @@ With `Retry` set, a `Fire` that returns `ErrCommit` doesn't fail its caller at o
 2. holds every event that arrives after them, in order
 3. retries after `Retry.After`, on the injected clock
 
-Each refusal in a row waits longer, by `Retry.Factor`, up to `Retry.Max`: with `After` 1s, `Factor` 2 and `Max` 30s, the waits are 1s, 2s, 4s and so on to 30s. The wait goes back to `After` as soon as an event is handled without a refusal, so the next outage starts from the short wait again. A `Factor` below 1, the zero value included, keeps the wait fixed at `After`.
+Each refusal in a row waits longer, by `Retry.Factor`, up to `Retry.Max`: with `After` 1s, `Factor` 2 and `Max` 30s, the waits are 1s, 2s, 4s and so on to 30s. The wait goes back to `After` as soon as an event is handled without a refusal, so the next outage starts from the short wait again. A `Factor` below 1, the zero value included, keeps the wait fixed at `After`. `Max` caps every wait, the first included. The wait is `After` times `Factor` to the power of the refusals in a row before it, so it grows however small `After` is.
 
 A call among the held events is answered only when it finally runs. With `Retry` nil, a refused commit is the call's reply. A `Post`'s event has no one waiting, so its error goes to `OnError`, and the event is dropped.
 
@@ -343,7 +343,7 @@ From the independent review of fsmactor, 2026-11-29:
 - **`CallAs[T]`,** a generic helper over `Call` that type-asserts the reply's value (a reply with an error is that error, and any value with it is dropped), so a caller needn't, and gets `ErrReplyType`, naming both types, on a mismatch rather than a panic or a silent zero. A reply with no value, such as the default one, is `T`'s zero value. `T` is the one type argument to give; the rest are inferred from the actor.
 
 - **Documented, not changed:** an `Inspect` given up after the actor began it returns `ErrAbandoned` while `fn` may still run, so `fn` mustn't write to the caller's variables; and `AfterEvent` doesn't run after a `Later`, so a `Later` that changes the status republishes it itself.
-- **Later, not now:** a backoff for `RetryPolicy`, which today waits the same `After` before every retry. (Added in v0.4: `Factor` and `Max`.)
+- **Later, not now:** a backoff for `RetryPolicy`, which waited the same `After` before every retry. v0.4 added `Factor` and `Max`.
 
 From slop-bot's adoption draft, 2026-11-29: after an event, the owner had nowhere to schedule its own work. Publish got no `Work`, the commit hook can't emit, and `w.After` posts to the machine, so a "carry on, save later" rewrite after a backoff would have had to be modelled in the definition. So `Config.Publish` became `Config.AfterEvent`, which also gets the `Work`, and `w.Later` was added: an owner-side timer whose function runs on the actor's goroutine between events, and posts nothing to the machine.
 

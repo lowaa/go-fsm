@@ -361,19 +361,14 @@ func none[T any](t *testing.T, ch <-chan T, what string) {
 	}
 }
 
-// expect reads the actor's next step and checks the event it handled. A
-// stopped timer still goes off, and its stale Timeout is ignored, so those
-// steps are skipped: expectIgnored reads one when a test is about them.
+// expect reads the actor's next step and checks the event it handled. Leaving
+// a state stops its timer, so no stale Timeout comes between: expectIgnored
+// reads one when a test makes one.
 func (r *rig) expect(kind Kind) Step {
 	r.t.Helper()
-	for {
-		s := recv(r.t, r.steps, "step")
-		if s.Ignored && s.Event.Kind() == KindTimeout {
-			continue
-		}
-		require.Equal(r.t, kind, s.Event.Kind(), "handled %#v", s.Event)
-		return s
-	}
+	s := recv(r.t, r.steps, "step")
+	require.Equal(r.t, kind, s.Event.Kind(), "handled %#v", s.Event)
+	return s
 }
 
 func (r *rig) expectIgnored(kind Kind) {
