@@ -56,7 +56,7 @@ start
   log ["in:C1 on start/0 sees L21 reentered=false" "emit:C1 on start/0 sees L21" "in:L21 on start/0 sees L21 reentered=false" "emit:L21 on start/0 sees L21"]
   now ["L21"] N=0
 fire b/2 can=false
-  error fsm: more than one guard passed: 2 guards on L21 for b
+  error fsm: more than one guard passed: 2 guards on L21 for b: ["L21 --b--> ignore" "L21 --b--> L11"]
   unprocessed ["b/2"]
   now ["L21"] N=0
 fire c/0 can=true
@@ -460,7 +460,7 @@ fire b/1 can=true
   log ["out:L11 on b/1 sees L16,L9,L11 exited=true" "out:C10 on b/1 sees L16,L9,L11 exited=true" "out:L9 on b/1 sees L16,L9,L11 exited=true" "out:C4 on b/1 sees L16,L9,L11 exited=true" "out:L16 on b/1 sees L16,L9,L11 exited=true" "out:C15 on b/1 sees L16,L9,L11 exited=true" "out:P3 on b/1 sees L16,L9,L11 exited=true" "do P3 b on b/1 sees L16,L9,L11 exited=true" "in:P3 on b/1 sees L16,L9,L12 reentered=true" "in:C15 on b/1 sees L16,L9,L12 reentered=true" "emit:C15 on b/1 sees L16,L9,L12" "in:L16 on b/1 sees L16,L9,L12 reentered=true" "emit:L16 on b/1 sees L16,L9,L12" "in:C4 on b/1 sees L16,L9,L12 reentered=true" "in:L9 on b/1 sees L16,L9,L12 reentered=true" "in:C10 on b/1 sees L16,L9,L12 reentered=true" "in:L12 on b/1 sees L16,L9,L12 reentered=false" "emit:L12 on b/1 sees L16,L9,L12"]
   now ["L16" "L9" "L12"] C10=["L11"] C15=["L16"] N=8
 fire e/1 can=false
-  error fsm: more than one guard passed: 2 guards on L9 for e
+  error fsm: more than one guard passed: 2 guards on L9 for e: ["t23" "t24"]
   unprocessed ["e/1"]
   now ["L16" "L9" "L12"] C10=["L11"] C15=["L16"] N=8
 fire d/2 can=true
@@ -2632,7 +2632,7 @@ fire d/1 can=true
   log ["out:L4 on d/1 sees L8,L4 exited=true" "out:C3 on d/1 sees L8,L4 exited=true" "out:L8 on d/1 sees L8,L4 exited=true" "out:C6 on d/1 sees L8,L4 exited=true" "out:P2 on d/1 sees L8,L4 exited=true" "do L8 d on d/1 sees L8,L4 exited=true" "raise a on d/1 sees L8,L4" "in:L12 on d/1 sees L12 reentered=false" "out:L12 on a/0 sees L12 exited=true" "do L12 a on a/0 sees L12 exited=true" "in:P2 on a/0 sees L8,L4 reentered=false" "in:C6 on a/0 sees L8,L4 reentered=false" "in:L8 on a/0 sees L8,L4 reentered=false" "in:C3 on a/0 sees L8,L4 reentered=false" "emit:C3 on a/0 sees L8,L4" "in:L4 on a/0 sees L8,L4 reentered=false"]
   now ["L8" "L4"] C6=["L8"] N=15
 fire c/0 can=false
-  error fsm: more than one guard passed: 2 guards on P2 for c
+  error fsm: more than one guard passed: 2 guards on P2 for c: ["P2 --c--> H10" "t16"]
   unprocessed ["c/0"]
   now ["L8" "L4"] C6=["L8"] N=15
 fire e/2 can=true
@@ -2720,7 +2720,7 @@ fire d/0 can=true
   log ["out:L4 on d/0 sees L8,L4 exited=true" "out:C3 on d/0 sees L8,L4 exited=true" "out:L8 on d/0 sees L8,L4 exited=true" "out:C6 on d/0 sees L8,L4 exited=true" "out:P2 on d/0 sees L8,L4 exited=true" "do L8 d on d/0 sees L8,L4 exited=true" "raise a on d/0 sees L8,L4" "in:L12 on d/0 sees L12 reentered=false" "out:L12 on a/0 sees L12 exited=true" "do L12 a on a/0 sees L12 exited=true" "in:P2 on a/0 sees L8,L4 reentered=false" "in:C6 on a/0 sees L8,L4 reentered=false" "in:L8 on a/0 sees L8,L4 reentered=false" "in:C3 on a/0 sees L8,L4 reentered=false" "emit:C3 on a/0 sees L8,L4" "in:L4 on a/0 sees L8,L4 reentered=false"]
   now ["L8" "L4"] C6=["L8"] N=25
 fire c/0 can=false
-  error fsm: more than one guard passed: 2 guards on P2 for c
+  error fsm: more than one guard passed: 2 guards on P2 for c: ["P2 --c--> H10" "t16"]
   unprocessed ["c/0"]
   now ["L8" "L4"] C6=["L8"] N=25
 fire b/0 can=false
@@ -4588,7 +4588,7 @@ fire a/0 can=true
   log ["out:L18 on a/0 sees L18 exited=true" "out:C16 on a/0 sees L18 exited=true" "do C16 a on a/0 sees L18 exited=true" "in:C2 on a/0 sees L8,L10 reentered=false" "emit:C2 on a/0 sees L8,L10" "in:P4 on a/0 sees L8,L10 reentered=false" "emit:P4 on a/0 sees L8,L10" "in:C5 on a/0 sees L8,L10 reentered=false" "in:L8 on a/0 sees L8,L10 reentered=false" "in:C9 on a/0 sees L8,L10 reentered=false" "in:L10 on a/0 sees L8,L10 reentered=false"]
   now ["L8" "L10"] C12=["L13"] C19=["P20"] C27=["L29"] C39=["L40"] C45=["L47"] C9=["L10"] N=15
 fire d/2 can=false
-  error fsm: more than one guard passed: 2 guards on L10 for d
+  error fsm: more than one guard passed: 2 guards on L10 for d: ["L10 --d--> X51" "t67"]
   unprocessed ["d/2"]
   now ["L8" "L10"] C12=["L13"] C19=["P20"] C27=["L29"] C39=["L40"] C45=["L47"] C9=["L10"] N=15
 fire a/0 can=true
@@ -7228,7 +7228,7 @@ fire d/2 can=true
   log ["out:L33 on d/2 sees L17,L5,L33 exited=true" "out:C31 on d/2 sees L17,L5,L33 exited=true" "out:L5 on d/2 sees L17,L5,L33 exited=true" "out:C3 on d/2 sees L17,L5,L33 exited=true" "out:C2 on d/2 sees L17,L5,L33 exited=true" "out:L17 on d/2 sees L17,L5,L33 exited=true" "out:C16 on d/2 sees L17,L5,L33 exited=true" "out:P1 on d/2 sees L17,L5,L33 exited=true" "do P1 d on d/2 sees L17,L5,L33 exited=true" "in:P1 on d/2 sees L29,L13,L10,L33 reentered=true" "in:C16 on d/2 sees L29,L13,L10,L33 reentered=true" "emit:C16 on d/2 sees L29,L13,L10,L33" "in:L29 on d/2 sees L29,L13,L10,L33 reentered=false" "in:C2 on d/2 sees L29,L13,L10,L33 reentered=true" "in:P6 on d/2 sees L29,L13,L10,L33 reentered=false" "in:C12 on d/2 sees L29,L13,L10,L33 reentered=false" "emit:C12 on d/2 sees L29,L13,L10,L33" "in:L13 on d/2 sees L29,L13,L10,L33 reentered=false" "in:C7 on d/2 sees L29,L13,L10,L33 reentered=false" "in:L10 on d/2 sees L29,L13,L10,L33 reentered=false" "in:C31 on d/2 sees L29,L13,L10,L33 reentered=true" "in:L33 on d/2 sees L29,L13,L10,L33 reentered=true" "emit:L33 on d/2 sees L29,L13,L10,L33"]
   now ["L29" "L13" "L10" "L33"] C16=["L17"] C23=["L24"] C31=["L33"] C7=["L10"] N=23
 fire a/2 can=false
-  error fsm: more than one guard passed: 2 guards on L10 for a
+  error fsm: more than one guard passed: 2 guards on L10 for a: ["L10 --a--> ignore" "L10 --a--> ignore"]
   unprocessed ["a/2"]
   now ["L29" "L13" "L10" "L33"] C16=["L17"] C23=["L24"] C31=["L33"] C7=["L10"] N=23
 fire a/0 can=true
@@ -9878,7 +9878,7 @@ fire a/2 (refusing) can=true
   unprocessed ["a/2"]
   now ["L10" "L5" "L14"] C13=["L14"] C3=["L5"] C7=["L10"] N=25
 fire c/0 can=false
-  error fsm: more than one guard passed: 2 guards on L5 for c
+  error fsm: more than one guard passed: 2 guards on L5 for c: ["L5 --c--> internal" "L5 --c--> L19"]
   unprocessed ["c/0"]
   now ["L10" "L5" "L14"] C13=["L14"] C3=["L5"] C7=["L10"] N=25
 fire d/2 can=true
@@ -9976,7 +9976,7 @@ fire a/1 can=true
   log ["out:L14 on a/1 sees L10,L5,L14 exited=true" "out:C13 on a/1 sees L10,L5,L14 exited=true" "out:L5 on a/1 sees L10,L5,L14 exited=true" "out:C3 on a/1 sees L10,L5,L14 exited=true" "out:L10 on a/1 sees L10,L5,L14 exited=true" "out:C7 on a/1 sees L10,L5,L14 exited=true" "out:P2 on a/1 sees L10,L5,L14 exited=true" "do P2 a on a/1 sees L10,L5,L14 exited=true" "do L14 a on a/1 sees L10,L5,L14 exited=true" "in:P2 on a/1 sees L10,L5,L14 reentered=true" "in:C7 on a/1 sees L10,L5,L14 reentered=true" "emit:C7 on a/1 sees L10,L5,L14" "in:L10 on a/1 sees L10,L5,L14 reentered=true" "in:C3 on a/1 sees L10,L5,L14 reentered=true" "in:L5 on a/1 sees L10,L5,L14 reentered=true" "in:C13 on a/1 sees L10,L5,L14 reentered=true" "in:L14 on a/1 sees L10,L5,L14 reentered=true"]
   now ["L10" "L5" "L14"] C13=["L14"] C3=["L5"] C7=["L10"] N=40
 fire c/0 can=false
-  error fsm: more than one guard passed: 2 guards on L5 for c
+  error fsm: more than one guard passed: 2 guards on L5 for c: ["L5 --c--> internal" "L5 --c--> L19"]
   unprocessed ["c/0"]
   now ["L10" "L5" "L14"] C13=["L14"] C3=["L5"] C7=["L10"] N=40
 fire a/1 can=true
@@ -10753,7 +10753,7 @@ fire b/0 can=true
     note "raise e" region="C17" transition="t47" taken=1
     note "do L27 b" region="C25" transition="t49" taken=2
   observed b/0 ["C3 --b--> internal" "t47" "t49"]
-  error fsm: more than one guard passed: 2 guards on L15 for e
+  error fsm: more than one guard passed: 2 guards on L15 for e: ["L15 --e--> reenter" "L15 --e--> reenter"]
   unprocessed ["e/0"]
   effects ["t-effect" "do C3 b" "do L18 b" "do L27 b" "e:P4" "e:C10" "e:C5" "e:L6"]
   log ["out:L27 on b/0 sees L22,L18,L27 exited=true" "out:C25 on b/0 sees L22,L18,L27 exited=true" "out:L18 on b/0 sees L22,L18,L27 exited=true" "out:C17 on b/0 sees L22,L18,L27 exited=true" "out:L22 on b/0 sees L22,L18,L27 exited=true" "out:C21 on b/0 sees L22,L18,L27 exited=true" "out:P16 on b/0 sees L22,L18,L27 exited=true" "do C3 b on b/0 sees L22,L18,L27 exited=false" "do L18 b on b/0 sees L22,L18,L27 exited=true" "raise e on b/0 sees L22,L18,L27" "do L27 b on b/0 sees L22,L18,L27 exited=true" "in:P4 on b/0 sees L15,L12,L6 reentered=false" "emit:P4 on b/0 sees L15,L12,L6" "in:C14 on b/0 sees L15,L12,L6 reentered=false" "in:L15 on b/0 sees L15,L12,L6 reentered=false" "in:C10 on b/0 sees L15,L12,L6 reentered=false" "emit:C10 on b/0 sees L15,L12,L6" "in:L12 on b/0 sees L15,L12,L6 reentered=false" "in:C5 on b/0 sees L15,L12,L6 reentered=false" "emit:C5 on b/0 sees L15,L12,L6" "in:L6 on b/0 sees L15,L12,L6 reentered=false" "emit:L6 on b/0 sees L15,L12,L6"]
@@ -10804,13 +10804,13 @@ fire a/0 can=true
     note "raise e" region="C25" transition="L27 --a--> L8" taken=0
     note "raise c" region="C5" transition="" taken=-1
   observed a/0 ["L27 --a--> L8"]
-  error fsm: more than one guard passed: 2 guards on L15 for e
+  error fsm: more than one guard passed: 2 guards on L15 for e: ["L15 --e--> reenter" "L15 --e--> reenter"]
   unprocessed ["e/0" "c/0"]
   effects ["do L27 a" "e:P4" "e:C10" "e:C5" "e:L8"]
   log ["out:L27 on a/0 sees L22,L18,L27 exited=true" "out:C25 on a/0 sees L22,L18,L27 exited=true" "out:L18 on a/0 sees L22,L18,L27 exited=true" "out:C17 on a/0 sees L22,L18,L27 exited=true" "out:L22 on a/0 sees L22,L18,L27 exited=true" "out:C21 on a/0 sees L22,L18,L27 exited=true" "out:P16 on a/0 sees L22,L18,L27 exited=true" "do L27 a on a/0 sees L22,L18,L27 exited=true" "raise e on a/0 sees L22,L18,L27" "in:P4 on a/0 sees L15,L12,L8 reentered=false" "emit:P4 on a/0 sees L15,L12,L8" "in:C14 on a/0 sees L15,L12,L8 reentered=false" "in:L15 on a/0 sees L15,L12,L8 reentered=false" "in:C10 on a/0 sees L15,L12,L8 reentered=false" "emit:C10 on a/0 sees L15,L12,L8" "in:L12 on a/0 sees L15,L12,L8 reentered=false" "in:C5 on a/0 sees L15,L12,L8 reentered=false" "emit:C5 on a/0 sees L15,L12,L8" "in:L8 on a/0 sees L15,L12,L8 reentered=false" "emit:L8 on a/0 sees L15,L12,L8" "raise c on a/0 sees L15,L12,L8"]
   now ["L15" "L12" "L8"] C10=["L12"] C17=["L18"] C5=["L6"] N=5
 fire e/2 can=false
-  error fsm: more than one guard passed: 2 guards on L15 for e
+  error fsm: more than one guard passed: 2 guards on L15 for e: ["L15 --e--> reenter" "L15 --e--> reenter"]
   unprocessed ["e/2"]
   now ["L15" "L12" "L8"] C10=["L12"] C17=["L18"] C5=["L6"] N=5
 fire a/0 can=true
@@ -10831,7 +10831,7 @@ fire b/2 can=true
     note "raise e" region="C17" transition="t47" taken=1
     note "do L27 b" region="C25" transition="t49" taken=2
   observed b/2 ["C3 --b--> internal" "t47" "t49"]
-  error fsm: more than one guard passed: 2 guards on L15 for e
+  error fsm: more than one guard passed: 2 guards on L15 for e: ["L15 --e--> reenter" "L15 --e--> reenter"]
   unprocessed ["e/0"]
   effects ["t-effect" "do C3 b" "do L18 b" "do L27 b" "e:P4" "e:C10" "e:C5" "e:L6"]
   log ["out:L27 on b/2 sees L22,L18,L27 exited=true" "out:C25 on b/2 sees L22,L18,L27 exited=true" "out:L18 on b/2 sees L22,L18,L27 exited=true" "out:C17 on b/2 sees L22,L18,L27 exited=true" "out:L22 on b/2 sees L22,L18,L27 exited=true" "out:C21 on b/2 sees L22,L18,L27 exited=true" "out:P16 on b/2 sees L22,L18,L27 exited=true" "do C3 b on b/2 sees L22,L18,L27 exited=false" "do L18 b on b/2 sees L22,L18,L27 exited=true" "raise e on b/2 sees L22,L18,L27" "do L27 b on b/2 sees L22,L18,L27 exited=true" "in:P4 on b/2 sees L15,L12,L6 reentered=false" "emit:P4 on b/2 sees L15,L12,L6" "in:C14 on b/2 sees L15,L12,L6 reentered=false" "in:L15 on b/2 sees L15,L12,L6 reentered=false" "in:C10 on b/2 sees L15,L12,L6 reentered=false" "emit:C10 on b/2 sees L15,L12,L6" "in:L12 on b/2 sees L15,L12,L6 reentered=false" "in:C5 on b/2 sees L15,L12,L6 reentered=false" "emit:C5 on b/2 sees L15,L12,L6" "in:L6 on b/2 sees L15,L12,L6 reentered=false" "emit:L6 on b/2 sees L15,L12,L6"]
@@ -11957,13 +11957,13 @@ fire a/0 can=true
     note "do L6 a" region="" transition="t21" taken=0
     note "raise a" region="" transition="t21" taken=0
   observed a/0 ["t21"]
-  error fsm: more than one guard passed: 3 guards on L18 for d
+  error fsm: more than one guard passed: 3 guards on L18 for d: ["L18 --d--> internal" "L18 --d--> L4" "L18 --d--> reenter"]
   unprocessed ["d/0" "a/0"]
   effects ["do L6 a" "e:C15" "e:C8"]
   log ["out:L6 on a/0 sees L6 exited=true" "raise d on a/0 sees L6" "do L6 a on a/0 sees L6 exited=true" "raise a on a/0 sees L6" "in:P7 on a/0 sees L18,L9,L14 reentered=false" "in:C15 on a/0 sees L18,L9,L14 reentered=false" "emit:C15 on a/0 sees L18,L9,L14" "in:L18 on a/0 sees L18,L9,L14 reentered=false" "in:C8 on a/0 sees L18,L9,L14 reentered=false" "emit:C8 on a/0 sees L18,L9,L14" "in:L9 on a/0 sees L18,L9,L14 reentered=false" "in:C13 on a/0 sees L18,L9,L14 reentered=false" "in:L14 on a/0 sees L18,L9,L14 reentered=false"]
   now ["L18" "L9" "L14"] N=5
 fire d/0 can=false
-  error fsm: more than one guard passed: 3 guards on L18 for d
+  error fsm: more than one guard passed: 3 guards on L18 for d: ["L18 --d--> internal" "L18 --d--> L4" "L18 --d--> reenter"]
   unprocessed ["d/0"]
   now ["L18" "L9" "L14"] N=5
 fire c/0 (refusing) can=false
@@ -12096,7 +12096,7 @@ fire b/0 can=true
   log ["out:L17 on b/0 sees L17,L9,L14 exited=true" "do L17 b on b/0 sees L17,L9,L14 exited=true" "in:L18 on b/0 sees L18,L9,L14 reentered=false"]
   now ["L18" "L9" "L14"] C1=["L4"] C15=["L17"] C8=["L9"] N=21
 fire d/2 can=false
-  error fsm: more than one guard passed: 3 guards on L18 for d
+  error fsm: more than one guard passed: 3 guards on L18 for d: ["L18 --d--> internal" "L18 --d--> L4" "L18 --d--> reenter"]
   unprocessed ["d/2"]
   now ["L18" "L9" "L14"] C1=["L4"] C15=["L17"] C8=["L9"] N=21
 fire e/0 can=true
@@ -12121,7 +12121,7 @@ fire c/1 can=true
   log ["out:L4 on c/1 sees L4 exited=true" "out:C2 on c/1 sees L4 exited=true" "out:C1 on c/1 sees L4 exited=true" "do C1 c on c/1 sees L4 exited=true" "in:C1 on c/1 sees L18,L9,L14 reentered=true" "in:P7 on c/1 sees L18,L9,L14 reentered=false" "in:C15 on c/1 sees L18,L9,L14 reentered=false" "emit:C15 on c/1 sees L18,L9,L14" "in:L18 on c/1 sees L18,L9,L14 reentered=false" "in:C8 on c/1 sees L18,L9,L14 reentered=false" "emit:C8 on c/1 sees L18,L9,L14" "in:L9 on c/1 sees L18,L9,L14 reentered=false" "in:C13 on c/1 sees L18,L9,L14 reentered=false" "in:L14 on c/1 sees L18,L9,L14 reentered=false"]
   now ["L18" "L9" "L14"] C1=["L4"] C15=["L18"] C8=["L9"] N=23
 fire d/2 can=false
-  error fsm: more than one guard passed: 3 guards on L18 for d
+  error fsm: more than one guard passed: 3 guards on L18 for d: ["L18 --d--> internal" "L18 --d--> L4" "L18 --d--> reenter"]
   unprocessed ["d/2"]
   now ["L18" "L9" "L14"] C1=["L4"] C15=["L18"] C8=["L9"] N=23
 == seed 34
@@ -12798,7 +12798,7 @@ start
     note "do L14 a" region="C13" transition="t23" taken=0
     note "raise c" region="C13" transition="t23" taken=0
   observed a/0 ["t23"]
-  error fsm: more than one guard passed: 2 guards on L18 for c
+  error fsm: more than one guard passed: 2 guards on L18 for c: ["t21" "L18 --c--> internal"]
   unprocessed ["c/0"]
   effects ["e:C5" "e:L18" "e:L14" "do L14 a" "e:L14"]
   log ["in:P1 on start/0 sees L6,L18,L14 reentered=false" "in:C2 on start/0 sees L6,L18,L14 reentered=false" "in:C4 on start/0 sees L6,L18,L14 reentered=false" "in:C5 on start/0 sees L6,L18,L14 reentered=false" "emit:C5 on start/0 sees L6,L18,L14" "in:L6 on start/0 sees L6,L18,L14 reentered=false" "raise a on start/0 sees L6,L18,L14" "in:C17 on start/0 sees L6,L18,L14 reentered=false" "in:L18 on start/0 sees L6,L18,L14 reentered=false" "emit:L18 on start/0 sees L6,L18,L14" "in:C13 on start/0 sees L6,L18,L14 reentered=false" "in:L14 on start/0 sees L6,L18,L14 reentered=false" "emit:L14 on start/0 sees L6,L18,L14" "out:L14 on a/0 sees L6,L18,L14 exited=true" "do L14 a on a/0 sees L6,L18,L14 exited=true" "raise c on a/0 sees L6,L18,L14" "in:L14 on a/0 sees L6,L18,L14 reentered=true" "emit:L14 on a/0 sees L6,L18,L14"]
@@ -12853,7 +12853,7 @@ fire c/1 can=true
     note "do L18 c" region="C17" transition="L18 --c--> internal" taken=1
     note "raise a" region="C2" transition="" taken=-1
   observed c/1 ["L3 --c--> L6" "L18 --c--> internal"]
-  error fsm: more than one guard passed: 2 guards on L18 for c
+  error fsm: more than one guard passed: 2 guards on L18 for c: ["t21" "L18 --c--> internal"]
   unprocessed ["c/0" "a/0"]
   effects ["t-effect" "do L3 c" "do L18 c" "e:C5"]
   log ["out:L3 on c/1 sees L3,L18,L14 exited=true" "do L3 c on c/1 sees L3,L18,L14 exited=true" "raise c on c/1 sees L3,L18,L14" "do L18 c on c/1 sees L3,L18,L14 exited=false" "in:C4 on c/1 sees L6,L18,L14 reentered=false" "in:C5 on c/1 sees L6,L18,L14 reentered=false" "emit:C5 on c/1 sees L6,L18,L14" "in:L6 on c/1 sees L6,L18,L14 reentered=false" "raise a on c/1 sees L6,L18,L14"]
@@ -12882,7 +12882,7 @@ fire a/0 can=true
     note "do L14 a" region="C13" transition="t23" taken=0
     note "raise c" region="C13" transition="t23" taken=0
   observed a/0 ["t23"]
-  error fsm: more than one guard passed: 2 guards on L18 for c
+  error fsm: more than one guard passed: 2 guards on L18 for c: ["t21" "L18 --c--> internal"]
   unprocessed ["c/0"]
   effects ["do L14 a" "e:L14"]
   log ["out:L14 on a/0 sees L3,L18,L14 exited=true" "do L14 a on a/0 sees L3,L18,L14 exited=true" "raise c on a/0 sees L3,L18,L14" "in:L14 on a/0 sees L3,L18,L14 reentered=true" "emit:L14 on a/0 sees L3,L18,L14"]
@@ -12907,7 +12907,7 @@ fire e/2 can=true
     note "do L14 a" region="C13" transition="t23" taken=0
     note "raise c" region="C13" transition="t23" taken=0
   observed a/0 ["t23"]
-  error fsm: more than one guard passed: 2 guards on L18 for c
+  error fsm: more than one guard passed: 2 guards on L18 for c: ["t21" "L18 --c--> internal"]
   unprocessed ["c/0"]
   effects ["t-effect" "do L3 e" "do L18 e" "e:C5" "e:L18" "do L6 e" "do L18 e" "e:L18" "do L14 a" "e:L14"]
   log ["out:L18 on e/2 sees L3,L18,L14 exited=true" "out:L3 on e/2 sees L3,L18,L14 exited=true" "do L3 e on e/2 sees L3,L18,L14 exited=true" "raise e on e/2 sees L3,L18,L14" "do L18 e on e/2 sees L3,L18,L14 exited=true" "in:C4 on e/2 sees L6,L18,L14 reentered=false" "in:C5 on e/2 sees L6,L18,L14 reentered=false" "emit:C5 on e/2 sees L6,L18,L14" "in:L6 on e/2 sees L6,L18,L14 reentered=false" "raise a on e/2 sees L6,L18,L14" "in:L18 on e/2 sees L6,L18,L14 reentered=true" "emit:L18 on e/2 sees L6,L18,L14" "out:L18 on e/0 sees L6,L18,L14 exited=true" "out:L6 on e/0 sees L6,L18,L14 exited=true" "out:C5 on e/0 sees L6,L18,L14 exited=true" "out:C4 on e/0 sees L6,L18,L14 exited=true" "do L6 e on e/0 sees L6,L18,L14 exited=true" "do L18 e on e/0 sees L6,L18,L14 exited=true" "in:L3 on e/0 sees L3,L18,L14 reentered=false" "in:L18 on e/0 sees L3,L18,L14 reentered=true" "emit:L18 on e/0 sees L3,L18,L14" "out:L14 on a/0 sees L3,L18,L14 exited=true" "do L14 a on a/0 sees L3,L18,L14 exited=true" "raise c on a/0 sees L3,L18,L14" "in:L14 on a/0 sees L3,L18,L14 reentered=true" "emit:L14 on a/0 sees L3,L18,L14"]
@@ -12931,7 +12931,7 @@ fire c/2 can=true
     note "do L18 c" region="C17" transition="L18 --c--> internal" taken=1
     note "raise a" region="C2" transition="" taken=-1
   observed c/2 ["L3 --c--> L6" "L18 --c--> internal"]
-  error fsm: more than one guard passed: 2 guards on L18 for c
+  error fsm: more than one guard passed: 2 guards on L18 for c: ["t21" "L18 --c--> internal"]
   unprocessed ["c/0" "a/0"]
   effects ["t-effect" "do L3 c" "do L18 c" "e:C5"]
   log ["out:L3 on c/2 sees L3,L18,L14 exited=true" "do L3 c on c/2 sees L3,L18,L14 exited=true" "raise c on c/2 sees L3,L18,L14" "do L18 c on c/2 sees L3,L18,L14 exited=false" "in:C4 on c/2 sees L6,L18,L14 reentered=false" "in:C5 on c/2 sees L6,L18,L14 reentered=false" "emit:C5 on c/2 sees L6,L18,L14" "in:L6 on c/2 sees L6,L18,L14 reentered=false" "raise a on c/2 sees L6,L18,L14"]
@@ -12949,7 +12949,7 @@ fire c/1 can=true
     note "do L14 a" region="C13" transition="t23" taken=0
     note "raise c" region="C13" transition="t23" taken=0
   observed a/0 ["t23"]
-  error fsm: more than one guard passed: 2 guards on L18 for c
+  error fsm: more than one guard passed: 2 guards on L18 for c: ["t21" "L18 --c--> internal"]
   unprocessed ["c/0"]
   effects ["do L6 c" "do L18 c" "do L14 a" "e:L14"]
   log ["out:L6 on c/1 sees L6,L18,L14 exited=true" "do L6 c on c/1 sees L6,L18,L14 exited=true" "do L18 c on c/1 sees L6,L18,L14 exited=false" "in:L6 on c/1 sees L6,L18,L14 reentered=true" "raise a on c/1 sees L6,L18,L14" "out:L14 on a/0 sees L6,L18,L14 exited=true" "do L14 a on a/0 sees L6,L18,L14 exited=true" "raise c on a/0 sees L6,L18,L14" "in:L14 on a/0 sees L6,L18,L14 reentered=true" "emit:L14 on a/0 sees L6,L18,L14"]
@@ -12970,7 +12970,7 @@ fire a/0 can=true
     note "do L14 a" region="C13" transition="t23" taken=0
     note "raise c" region="C13" transition="t23" taken=0
   observed a/0 ["t23"]
-  error fsm: more than one guard passed: 2 guards on L18 for c
+  error fsm: more than one guard passed: 2 guards on L18 for c: ["t21" "L18 --c--> internal"]
   unprocessed ["c/0"]
   effects ["do L14 a" "e:L14"]
   log ["out:L14 on a/0 sees L3,L18,L14 exited=true" "do L14 a on a/0 sees L3,L18,L14 exited=true" "raise c on a/0 sees L3,L18,L14" "in:L14 on a/0 sees L3,L18,L14 reentered=true" "emit:L14 on a/0 sees L3,L18,L14"]
@@ -12981,7 +12981,7 @@ fire a/1 can=true
     note "do L14 a" region="C13" transition="t23" taken=0
     note "raise c" region="C13" transition="t23" taken=0
   observed a/1 ["t23"]
-  error fsm: more than one guard passed: 2 guards on L18 for c
+  error fsm: more than one guard passed: 2 guards on L18 for c: ["t21" "L18 --c--> internal"]
   unprocessed ["c/0"]
   effects ["do L14 a" "e:L14"]
   log ["out:L14 on a/1 sees L3,L18,L14 exited=true" "do L14 a on a/1 sees L3,L18,L14 exited=true" "raise c on a/1 sees L3,L18,L14" "in:L14 on a/1 sees L3,L18,L14 reentered=true" "emit:L14 on a/1 sees L3,L18,L14"]
@@ -13014,7 +13014,7 @@ fire e/0 can=true
     note "do L14 a" region="C13" transition="t23" taken=0
     note "raise c" region="C13" transition="t23" taken=0
   observed a/0 ["t23"]
-  error fsm: more than one guard passed: 2 guards on L18 for c
+  error fsm: more than one guard passed: 2 guards on L18 for c: ["t21" "L18 --c--> internal"]
   unprocessed ["c/0"]
   effects ["t-effect" "do L3 e" "do L18 e" "e:C5" "e:L18" "do L6 e" "do L18 e" "e:L18" "do L14 a" "e:L14"]
   log ["out:L18 on e/0 sees L3,L18,L14 exited=true" "out:L3 on e/0 sees L3,L18,L14 exited=true" "do L3 e on e/0 sees L3,L18,L14 exited=true" "raise e on e/0 sees L3,L18,L14" "do L18 e on e/0 sees L3,L18,L14 exited=true" "in:C4 on e/0 sees L6,L18,L14 reentered=false" "in:C5 on e/0 sees L6,L18,L14 reentered=false" "emit:C5 on e/0 sees L6,L18,L14" "in:L6 on e/0 sees L6,L18,L14 reentered=false" "raise a on e/0 sees L6,L18,L14" "in:L18 on e/0 sees L6,L18,L14 reentered=true" "emit:L18 on e/0 sees L6,L18,L14" "out:L18 on e/0 sees L6,L18,L14 exited=true" "out:L6 on e/0 sees L6,L18,L14 exited=true" "out:C5 on e/0 sees L6,L18,L14 exited=true" "out:C4 on e/0 sees L6,L18,L14 exited=true" "do L6 e on e/0 sees L6,L18,L14 exited=true" "do L18 e on e/0 sees L6,L18,L14 exited=true" "in:L3 on e/0 sees L3,L18,L14 reentered=false" "in:L18 on e/0 sees L3,L18,L14 reentered=true" "emit:L18 on e/0 sees L3,L18,L14" "out:L14 on a/0 sees L3,L18,L14 exited=true" "do L14 a on a/0 sees L3,L18,L14 exited=true" "raise c on a/0 sees L3,L18,L14" "in:L14 on a/0 sees L3,L18,L14 reentered=true" "emit:L14 on a/0 sees L3,L18,L14"]
@@ -13047,7 +13047,7 @@ fire e/2 can=true
     note "do L14 a" region="C13" transition="t23" taken=0
     note "raise c" region="C13" transition="t23" taken=0
   observed a/0 ["t23"]
-  error fsm: more than one guard passed: 2 guards on L18 for c
+  error fsm: more than one guard passed: 2 guards on L18 for c: ["t21" "L18 --c--> internal"]
   unprocessed ["c/0"]
   effects ["t-effect" "do L3 e" "do L18 e" "e:C5" "e:L18" "do L6 e" "do L18 e" "e:L18" "do L14 a" "e:L14"]
   log ["out:L18 on e/2 sees L3,L18,L14 exited=true" "out:L3 on e/2 sees L3,L18,L14 exited=true" "do L3 e on e/2 sees L3,L18,L14 exited=true" "raise e on e/2 sees L3,L18,L14" "do L18 e on e/2 sees L3,L18,L14 exited=true" "in:C4 on e/2 sees L6,L18,L14 reentered=false" "in:C5 on e/2 sees L6,L18,L14 reentered=false" "emit:C5 on e/2 sees L6,L18,L14" "in:L6 on e/2 sees L6,L18,L14 reentered=false" "raise a on e/2 sees L6,L18,L14" "in:L18 on e/2 sees L6,L18,L14 reentered=true" "emit:L18 on e/2 sees L6,L18,L14" "out:L18 on e/0 sees L6,L18,L14 exited=true" "out:L6 on e/0 sees L6,L18,L14 exited=true" "out:C5 on e/0 sees L6,L18,L14 exited=true" "out:C4 on e/0 sees L6,L18,L14 exited=true" "do L6 e on e/0 sees L6,L18,L14 exited=true" "do L18 e on e/0 sees L6,L18,L14 exited=true" "in:L3 on e/0 sees L3,L18,L14 reentered=false" "in:L18 on e/0 sees L3,L18,L14 reentered=true" "emit:L18 on e/0 sees L3,L18,L14" "out:L14 on a/0 sees L3,L18,L14 exited=true" "do L14 a on a/0 sees L3,L18,L14 exited=true" "raise c on a/0 sees L3,L18,L14" "in:L14 on a/0 sees L3,L18,L14 reentered=true" "emit:L14 on a/0 sees L3,L18,L14"]
@@ -13061,7 +13061,7 @@ fire c/1 can=true
     note "do L18 c" region="C17" transition="L18 --c--> internal" taken=1
     note "raise a" region="C2" transition="" taken=-1
   observed c/1 ["L3 --c--> L6" "L18 --c--> internal"]
-  error fsm: more than one guard passed: 2 guards on L18 for c
+  error fsm: more than one guard passed: 2 guards on L18 for c: ["t21" "L18 --c--> internal"]
   unprocessed ["c/0" "a/0"]
   effects ["t-effect" "do L3 c" "do L18 c" "e:C5"]
   log ["out:L3 on c/1 sees L3,L18,L14 exited=true" "do L3 c on c/1 sees L3,L18,L14 exited=true" "raise c on c/1 sees L3,L18,L14" "do L18 c on c/1 sees L3,L18,L14 exited=false" "in:C4 on c/1 sees L6,L18,L14 reentered=false" "in:C5 on c/1 sees L6,L18,L14 reentered=false" "emit:C5 on c/1 sees L6,L18,L14" "in:L6 on c/1 sees L6,L18,L14 reentered=false" "raise a on c/1 sees L6,L18,L14"]
@@ -13095,17 +13095,17 @@ fire d/0 can=true
     note "do L14 a" region="C13" transition="t23" taken=0
     note "raise c" region="C13" transition="t23" taken=0
   observed a/0 ["t23"]
-  error fsm: more than one guard passed: 2 guards on L18 for c
+  error fsm: more than one guard passed: 2 guards on L18 for c: ["t21" "L18 --c--> internal"]
   unprocessed ["c/0"]
   effects ["do L10 d" "do L18 d" "e:C5" "do L14 a" "e:L14"]
   log ["out:L10 on d/0 sees L10,L18,L14 exited=true" "out:C9 on d/0 sees L10,L18,L14 exited=true" "do L10 d on d/0 sees L10,L18,L14 exited=true" "do L18 d on d/0 sees L10,L18,L14 exited=false" "in:C5 on d/0 sees L6,L18,L14 reentered=false" "emit:C5 on d/0 sees L6,L18,L14" "in:L6 on d/0 sees L6,L18,L14 reentered=false" "raise a on d/0 sees L6,L18,L14" "out:L14 on a/0 sees L6,L18,L14 exited=true" "do L14 a on a/0 sees L6,L18,L14 exited=true" "raise c on a/0 sees L6,L18,L14" "in:L14 on a/0 sees L6,L18,L14 reentered=true" "emit:L14 on a/0 sees L6,L18,L14"]
   now ["L6" "L18" "L14"] C5=["L6"] N=47
 fire d/2 can=false
-  error fsm: more than one guard passed: 2 guards on L14 for d
+  error fsm: more than one guard passed: 2 guards on L14 for d: ["L14 --d--> internal" "L14 --d--> ignore"]
   unprocessed ["d/2"]
   now ["L6" "L18" "L14"] C5=["L6"] N=47
 fire d/2 can=false
-  error fsm: more than one guard passed: 2 guards on L14 for d
+  error fsm: more than one guard passed: 2 guards on L14 for d: ["L14 --d--> internal" "L14 --d--> ignore"]
   unprocessed ["d/2"]
   now ["L6" "L18" "L14"] C5=["L6"] N=47
 fire a/1 can=true
@@ -13114,7 +13114,7 @@ fire a/1 can=true
     note "do L14 a" region="C13" transition="t23" taken=0
     note "raise c" region="C13" transition="t23" taken=0
   observed a/1 ["t23"]
-  error fsm: more than one guard passed: 2 guards on L18 for c
+  error fsm: more than one guard passed: 2 guards on L18 for c: ["t21" "L18 --c--> internal"]
   unprocessed ["c/0"]
   effects ["do L14 a" "e:L14"]
   log ["out:L14 on a/1 sees L6,L18,L14 exited=true" "do L14 a on a/1 sees L6,L18,L14 exited=true" "raise c on a/1 sees L6,L18,L14" "in:L14 on a/1 sees L6,L18,L14 reentered=true" "emit:L14 on a/1 sees L6,L18,L14"]
@@ -13140,7 +13140,7 @@ fire c/2 can=true
     note "do L14 a" region="C13" transition="t23" taken=0
     note "raise c" region="C13" transition="t23" taken=0
   observed a/0 ["t23"]
-  error fsm: more than one guard passed: 2 guards on L18 for c
+  error fsm: more than one guard passed: 2 guards on L18 for c: ["t21" "L18 --c--> internal"]
   unprocessed ["c/0"]
   effects ["do L6 c" "do L18 c" "do L14 a" "e:L14"]
   log ["out:L6 on c/2 sees L6,L18,L14 exited=true" "do L6 c on c/2 sees L6,L18,L14 exited=true" "do L18 c on c/2 sees L6,L18,L14 exited=false" "in:L6 on c/2 sees L6,L18,L14 reentered=true" "raise a on c/2 sees L6,L18,L14" "out:L14 on a/0 sees L6,L18,L14 exited=true" "do L14 a on a/0 sees L6,L18,L14 exited=true" "raise c on a/0 sees L6,L18,L14" "in:L14 on a/0 sees L6,L18,L14 reentered=true" "emit:L14 on a/0 sees L6,L18,L14"]
@@ -14230,7 +14230,7 @@ fire c/2 can=true
   log ["do P1 c on c/2 sees L14,L8,L10,L6 exited=false" "do L8 c on c/2 sees L14,L8,L10,L6 exited=false"]
   now ["L14" "L8" "L10" "L6"] N=21
 fire b/1 can=false
-  error fsm: more than one guard passed: 2 guards on C2 for b
+  error fsm: more than one guard passed: 2 guards on C2 for b: ["C2 --b--> L11" "C2 --b--> internal"]
   unprocessed ["b/1"]
   now ["L14" "L8" "L10" "L6"] N=21
 fire a/1 can=false
@@ -17004,23 +17004,23 @@ fire a/2 can=true
   log ["out:L8 on a/2 sees L20,L8 exited=true" "out:C6 on a/2 sees L20,L8 exited=true" "out:C5 on a/2 sees L20,L8 exited=true" "out:L20 on a/2 sees L20,L8 exited=true" "out:C19 on a/2 sees L20,L8 exited=true" "do C18 a on a/2 sees L20,L8 exited=false" "do L8 a on a/2 sees L20,L8 exited=true" "in:C19 on a/2 sees L20,L16 reentered=true" "emit:C19 on a/2 sees L20,L16" "in:L20 on a/2 sees L20,L16 reentered=true" "in:C14 on a/2 sees L20,L16 reentered=false" "in:C15 on a/2 sees L20,L16 reentered=false" "in:L16 on a/2 sees L20,L16 reentered=false"]
   now ["L20" "L16"] C19=["L20"] C2=["L8"] C5=["L8"] C6=["L8"] N=33
 fire e/0 (refusing) can=false
-  error fsm: more than one guard passed: 2 guards on L16 for e
+  error fsm: more than one guard passed: 2 guards on L16 for e: ["t27" "L16 --e--> internal"]
   unprocessed ["e/0"]
   now ["L20" "L16"] C19=["L20"] C2=["L8"] C5=["L8"] C6=["L8"] N=33
 fire e/2 can=false
-  error fsm: more than one guard passed: 2 guards on L16 for e
+  error fsm: more than one guard passed: 2 guards on L16 for e: ["t27" "L16 --e--> internal"]
   unprocessed ["e/2"]
   now ["L20" "L16"] C19=["L20"] C2=["L8"] C5=["L8"] C6=["L8"] N=33
 fire e/0 can=false
-  error fsm: more than one guard passed: 2 guards on L16 for e
+  error fsm: more than one guard passed: 2 guards on L16 for e: ["t27" "L16 --e--> internal"]
   unprocessed ["e/0"]
   now ["L20" "L16"] C19=["L20"] C2=["L8"] C5=["L8"] C6=["L8"] N=33
 fire e/2 can=false
-  error fsm: more than one guard passed: 2 guards on L16 for e
+  error fsm: more than one guard passed: 2 guards on L16 for e: ["t27" "L16 --e--> internal"]
   unprocessed ["e/2"]
   now ["L20" "L16"] C19=["L20"] C2=["L8"] C5=["L8"] C6=["L8"] N=33
 fire e/2 can=false
-  error fsm: more than one guard passed: 2 guards on L16 for e
+  error fsm: more than one guard passed: 2 guards on L16 for e: ["t27" "L16 --e--> internal"]
   unprocessed ["e/2"]
   now ["L20" "L16"] C19=["L20"] C2=["L8"] C5=["L8"] C6=["L8"] N=33
 fire b/2 can=true
@@ -17140,7 +17140,7 @@ fire e/2 (refusing) can=true
   unprocessed ["e/2"]
   now ["L7"] N=7
 fire d/2 can=false
-  error fsm: more than one guard passed: 2 guards on L7 for d
+  error fsm: more than one guard passed: 2 guards on L7 for d: ["t14" "L7 --d--> C6"]
   unprocessed ["d/2"]
   now ["L7"] N=7
 fire e/1 can=true
@@ -17233,7 +17233,7 @@ fire d/1 can=true
   log ["out:L9 on d/1 sees L9 exited=true" "out:C4 on d/1 sees L9 exited=true" "do L9 d on d/1 sees L9 exited=true" "in:C4 on d/1 sees L7 reentered=true" "in:C5 on d/1 sees L7 reentered=false" "in:C6 on d/1 sees L7 reentered=false" "emit:C6 on d/1 sees L7" "in:L7 on d/1 sees L7 reentered=false"]
   now ["L7"] N=19
 fire d/2 can=false
-  error fsm: more than one guard passed: 2 guards on L7 for d
+  error fsm: more than one guard passed: 2 guards on L7 for d: ["t14" "L7 --d--> C6"]
   unprocessed ["d/2"]
   now ["L7"] N=19
 fire c/0 can=true
@@ -17319,11 +17319,11 @@ fire b/2 can=true
   log ["out:L3 on b/2 sees L3 exited=true" "do L3 b on b/2 sees L3 exited=true" "in:C4 on b/2 sees L7 reentered=false" "in:C5 on b/2 sees L7 reentered=false" "in:C6 on b/2 sees L7 reentered=false" "emit:C6 on b/2 sees L7" "in:L7 on b/2 sees L7 reentered=false"]
   now ["L7"] N=29
 fire d/0 can=false
-  error fsm: more than one guard passed: 2 guards on L7 for d
+  error fsm: more than one guard passed: 2 guards on L7 for d: ["t14" "L7 --d--> C6"]
   unprocessed ["d/0"]
   now ["L7"] N=29
 fire d/0 can=false
-  error fsm: more than one guard passed: 2 guards on L7 for d
+  error fsm: more than one guard passed: 2 guards on L7 for d: ["t14" "L7 --d--> C6"]
   unprocessed ["d/0"]
   now ["L7"] N=29
 == seed 50
@@ -17930,7 +17930,7 @@ fire d/1 can=true
     note "do C21 b" region="" transition="C21 --b--> L6" taken=0
     note "raise c" region="" transition="C21 --b--> L6" taken=0
   observed b/0 ["C21 --b--> L6"]
-  error fsm: more than one guard passed: 2 guards on C10 for c
+  error fsm: more than one guard passed: 2 guards on C10 for c: ["C10 --c--> L26" "C10 --c--> internal"]
   unprocessed ["c/0"]
   effects ["do L34 d" "do C21 b" "e:C10" "e:L11"]
   log ["do L34 d on d/1 sees L34 exited=false" "raise b on d/1 sees L34" "out:L34 on b/0 sees L34 exited=true" "out:C30 on b/0 sees L34 exited=true" "out:C21 on b/0 sees L34 exited=true" "do C21 b on b/0 sees L34 exited=true" "raise c on b/0 sees L34" "in:C3 on b/0 sees L11,L15,L6 reentered=false" "in:P4 on b/0 sees L11,L15,L6 reentered=false" "in:C10 on b/0 sees L11,L15,L6 reentered=false" "emit:C10 on b/0 sees L11,L15,L6" "in:L11 on b/0 sees L11,L15,L6 reentered=false" "emit:L11 on b/0 sees L11,L15,L6" "in:C14 on b/0 sees L11,L15,L6 reentered=false" "in:L15 on b/0 sees L11,L15,L6 reentered=false" "in:C5 on b/0 sees L11,L15,L6 reentered=false" "in:L6 on b/0 sees L11,L15,L6 reentered=false"]
@@ -17960,7 +17960,7 @@ fire b/2 can=false
   unprocessed ["b/2"]
   now ["L11" "L15" "L6"] C10=["L11"] C30=["L34"] C5=["L6"] N=13
 fire c/0 can=false
-  error fsm: more than one guard passed: 2 guards on C10 for c
+  error fsm: more than one guard passed: 2 guards on C10 for c: ["C10 --c--> L26" "C10 --c--> internal"]
   unprocessed ["c/0"]
   now ["L11" "L15" "L6"] C10=["L11"] C30=["L34"] C5=["L6"] N=13
 fire e/0 can=true
@@ -18867,7 +18867,7 @@ fire e/0 can=true
   log ["out:L5 on e/0 sees L5,L17 exited=true" "out:C4 on e/0 sees L5,L17 exited=true" "do L5 e on e/0 sees L5,L17 exited=true" "in:L10 on e/0 sees L10,L17 reentered=false" "emit:L10 on e/0 sees L10,L17"]
   now ["L10" "L17"] C14=["L17"] C4=["L5"] N=10
 fire a/2 can=false
-  error fsm: more than one guard passed: 2 guards on C1 for a
+  error fsm: more than one guard passed: 2 guards on C1 for a: ["t32" "C1 --a--> C4"]
   unprocessed ["a/2"]
   now ["L10" "L17"] C14=["L17"] C4=["L5"] N=10
 fire c/0 can=true
@@ -19271,17 +19271,17 @@ fire b/1 can=true
     note "do L9 c" region="" transition="L9 --c--> H44" taken=0
     note "raise b" region="" transition="L9 --c--> H44" taken=0
   observed c/0 ["L9 --c--> H44"]
-  error fsm: more than one guard passed: 2 guards on L50 for c
+  error fsm: more than one guard passed: 2 guards on L50 for c: ["t84" "L50 --c--> internal"]
   unprocessed ["c/0" "b/0"]
   effects ["do L43 b" "do C49 b" "e:L9" "t-effect" "do L9 c" "e:C40" "e:C49" "e:L50"]
   log ["out:L48 on b/1 sees L43,L50,L48 exited=true" "out:C45 on b/1 sees L43,L50,L48 exited=true" "out:L50 on b/1 sees L43,L50,L48 exited=true" "out:C49 on b/1 sees L43,L50,L48 exited=true" "out:L43 on b/1 sees L43,L50,L48 exited=true" "out:C40 on b/1 sees L43,L50,L48 exited=true" "raise c on b/1 sees L43,L50,L48" "out:P39 on b/1 sees L43,L50,L48 exited=true" "out:C24 on b/1 sees L43,L50,L48 exited=true" "do L43 b on b/1 sees L43,L50,L48 exited=true" "raise c on b/1 sees L43,L50,L48" "do C49 b on b/1 sees L43,L50,L48 exited=true" "in:C2 on b/1 sees L9 reentered=false" "in:L9 on b/1 sees L9 reentered=false" "emit:L9 on b/1 sees L9" "out:L9 on c/0 sees L9 exited=true" "out:C2 on c/0 sees L9 exited=true" "do L9 c on c/0 sees L9 exited=true" "raise b on c/0 sees L9" "in:C24 on c/0 sees L43,L50,L48 reentered=false" "in:P39 on c/0 sees L43,L50,L48 reentered=false" "in:C40 on c/0 sees L43,L50,L48 reentered=false" "emit:C40 on c/0 sees L43,L50,L48" "in:L43 on c/0 sees L43,L50,L48 reentered=false" "in:C49 on c/0 sees L43,L50,L48 reentered=false" "emit:C49 on c/0 sees L43,L50,L48" "in:L50 on c/0 sees L43,L50,L48 reentered=false" "emit:L50 on c/0 sees L43,L50,L48" "in:C45 on c/0 sees L43,L50,L48 reentered=false" "in:L48 on c/0 sees L43,L50,L48 reentered=false"]
   now ["L43" "L50" "L48"] C1=["C24"] C12=["L13"] C19=["L20"] C25=["L26"] C33=["L35"] C40=["L43"] C49=["L50"] N=29
 fire c/1 can=false
-  error fsm: more than one guard passed: 2 guards on L50 for c
+  error fsm: more than one guard passed: 2 guards on L50 for c: ["t84" "L50 --c--> internal"]
   unprocessed ["c/1"]
   now ["L43" "L50" "L48"] C1=["C24"] C12=["L13"] C19=["L20"] C25=["L26"] C33=["L35"] C40=["L43"] C49=["L50"] N=29
 fire c/0 (refusing) can=false
-  error fsm: more than one guard passed: 2 guards on L50 for c
+  error fsm: more than one guard passed: 2 guards on L50 for c: ["t84" "L50 --c--> internal"]
   unprocessed ["c/0"]
   now ["L43" "L50" "L48"] C1=["C24"] C12=["L13"] C19=["L20"] C25=["L26"] C33=["L35"] C40=["L43"] C49=["L50"] N=29
 fire b/0 can=false
@@ -19289,7 +19289,7 @@ fire b/0 can=false
   unprocessed ["b/0"]
   now ["L43" "L50" "L48"] C1=["C24"] C12=["L13"] C19=["L20"] C25=["L26"] C33=["L35"] C40=["L43"] C49=["L50"] N=29
 fire b/1 can=false
-  error fsm: more than one guard passed: 2 guards on L43 for b
+  error fsm: more than one guard passed: 2 guards on L43 for b: ["t85" "t90"]
   unprocessed ["b/1"]
   now ["L43" "L50" "L48"] C1=["C24"] C12=["L13"] C19=["L20"] C25=["L26"] C33=["L35"] C40=["L43"] C49=["L50"] N=29
 fire e/2 can=false
@@ -19309,7 +19309,7 @@ fire e/0 can=false
   unprocessed ["e/0"]
   now ["L43" "L50" "L48"] C1=["C24"] C12=["L13"] C19=["L20"] C25=["L26"] C33=["L35"] C40=["L43"] C49=["L50"] N=29
 fire c/1 can=false
-  error fsm: more than one guard passed: 2 guards on L50 for c
+  error fsm: more than one guard passed: 2 guards on L50 for c: ["t84" "L50 --c--> internal"]
   unprocessed ["c/1"]
   now ["L43" "L50" "L48"] C1=["C24"] C12=["L13"] C19=["L20"] C25=["L26"] C33=["L35"] C40=["L43"] C49=["L50"] N=29
 fire d/1 (refusing) can=false
@@ -19321,7 +19321,7 @@ fire b/0 can=false
   unprocessed ["b/0"]
   now ["L43" "L50" "L48"] C1=["C24"] C12=["L13"] C19=["L20"] C25=["L26"] C33=["L35"] C40=["L43"] C49=["L50"] N=29
 fire c/2 can=false
-  error fsm: more than one guard passed: 2 guards on L50 for c
+  error fsm: more than one guard passed: 2 guards on L50 for c: ["t84" "L50 --c--> internal"]
   unprocessed ["c/2"]
   now ["L43" "L50" "L48"] C1=["C24"] C12=["L13"] C19=["L20"] C25=["L26"] C33=["L35"] C40=["L43"] C49=["L50"] N=29
 fire e/2 can=false
@@ -19527,7 +19527,7 @@ fire d/0 can=true
   log ["out:L3 on d/0 sees L3 exited=true" "do L3 d on d/0 sees L3 exited=true" "in:P4 on d/0 sees L9,L13 reentered=false" "in:C5 on d/0 sees L9,L13 reentered=false" "in:C6 on d/0 sees L9,L13 reentered=false" "raise d on d/0 sees L9,L13" "in:L9 on d/0 sees L9,L13 reentered=false" "in:C10 on d/0 sees L9,L13 reentered=false" "emit:C10 on d/0 sees L9,L13" "in:C11 on d/0 sees L9,L13 reentered=false" "in:L13 on d/0 sees L9,L13 reentered=false" "out:L13 on d/0 sees L9,L13 exited=true" "out:C11 on d/0 sees L9,L13 exited=true" "out:C10 on d/0 sees L9,L13 exited=true" "out:L9 on d/0 sees L9,L13 exited=true" "out:C6 on d/0 sees L9,L13 exited=true" "out:C5 on d/0 sees L9,L13 exited=true" "out:P4 on d/0 sees L9,L13 exited=true" "do L9 d on d/0 sees L9,L13 exited=true" "do L13 d on d/0 sees L9,L13 exited=true" "in:L3 on d/0 sees L3 reentered=false"]
   now ["L3"] C10=["L13"] N=15
 fire e/0 can=false
-  error fsm: more than one guard passed: 2 guards on L3 for e
+  error fsm: more than one guard passed: 2 guards on L3 for e: ["L3 --e--> internal" "L3 --e--> L9"]
   unprocessed ["e/0"]
   now ["L3"] C10=["L13"] N=15
 fire b/1 can=true

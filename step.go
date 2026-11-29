@@ -99,7 +99,8 @@ func (m *Machine[S, K, E, C, F]) candidate(leaf int, ev E, view View[S]) (int, e
 // pick chooses among one state's transitions for a kind: the one whose guard
 // passes, or the Else. Guards must be exclusive, so two passing is an error.
 func (m *Machine[S, K, E, C, F]) pick(s int, idx []int, ev E, view View[S]) (int, error) {
-	chosen, passing, elseT := -1, 0, -1
+	chosen, elseT := -1, -1
+	var passing []string // the transitions whose guards passed, for the error
 	for _, i := range idx {
 		t := m.def.trans[i].spec
 		switch {
@@ -107,13 +108,13 @@ func (m *Machine[S, K, E, C, F]) pick(s int, idx []int, ev E, view View[S]) (int
 			elseT = i
 		case !t.When.set() || t.When.Fn(m.ctx, ev, view):
 			chosen = i
-			passing++
+			passing = append(passing, m.def.trans[i].name)
 		}
 	}
 	switch {
-	case passing > 1:
-		return -1, fmt.Errorf("%w: %d guards on %v for %v", ErrAmbiguous, passing, m.def.states[s].id, ev.Kind())
-	case passing == 1:
+	case len(passing) > 1:
+		return -1, fmt.Errorf("%w: %d guards on %v for %v: %q", ErrAmbiguous, len(passing), m.def.states[s].id, ev.Kind(), passing)
+	case len(passing) == 1:
 		return chosen, nil
 	}
 	return elseT, nil

@@ -66,7 +66,7 @@ func (b *builder[S, K, E, C, F]) compileTransition(i int, t *TransitionSpec[S, K
 		b.fail("%s: %s %v can't have transitions of its own", owner, fn.typ, fn.id)
 		return nil
 	}
-	return &transition[S, K, E, C, F]{spec: t, from: from, to: to, name: name, region: b.def.regionOf(from)}
+	return &transition[S, K, E, C, F]{spec: t, from: from, to: to, name: name, owner: owner, region: b.def.regionOf(from)}
 }
 
 // compileTarget checks the fields each transition type takes, and returns
@@ -179,7 +179,7 @@ func (b *builder[S, K, E, C, F]) checkRoutes() {
 
 func (b *builder[S, K, E, C, F]) checkRegionReenter(t *transition[S, K, E, C, F]) {
 	if t.spec.Type == Reenter && b.isRegion(t.from) {
-		b.fail("%s: a reenter on a region would reset the parallel state's other regions", t.name)
+		b.fail("%s: a reenter on a region would reset the parallel state's other regions", t.owner)
 	}
 }
 
@@ -192,16 +192,16 @@ func (b *builder[S, K, E, C, F]) checkRoute(t *transition[S, K, E, C, F], target
 	d := b.def
 	tn := d.states[target]
 	if lca := d.lca(t.from, target); d.states[lca].typ == Parallel && lca != t.from && lca != target {
-		b.fail("%s: %v and %v are in different regions of %v", t.name, d.states[t.from].id, tn.id, d.states[lca].id)
+		b.fail("%s: %v and %v are in different regions of %v", t.owner, d.states[t.from].id, tn.id, d.states[lca].id)
 	}
 	if b.isRegion(target) && d.within(t.from, target) {
-		b.fail("%s: a transition into region %v from inside it would reset the other regions", t.name, tn.id)
+		b.fail("%s: a transition into region %v from inside it would reset the other regions", t.owner, tn.id)
 	}
 	if t.spec.Type == Reenter && !d.within(target, t.from) {
-		b.fail("%s: a reenter's target %v isn't inside its source", t.name, tn.id)
+		b.fail("%s: a reenter's target %v isn't inside its source", t.owner, tn.id)
 	}
 	if tn.typ.history() && t.spec.Type != Reenter && d.within(t.from, tn.parent) {
-		b.fail("%s: a transition into %v's history from inside it doesn't exit it, so would land on a stale record; use Reenter with To", t.name, d.states[tn.parent].id)
+		b.fail("%s: a transition into %v's history from inside it doesn't exit it, so would land on a stale record; use Reenter with To", t.owner, d.states[tn.parent].id)
 	}
 }
 

@@ -55,6 +55,9 @@ type transition[State, Kind comparable, Event HasKind[Kind], Ctx, Effect any] st
 	from int
 	to   int // -1 when none
 	name string
+	// owner names it in Define's errors, with its row: names needn't be
+	// unique.
+	owner string
 	// region is the innermost region holding from, from included, or -1.
 	region int
 }
