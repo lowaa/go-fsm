@@ -1,0 +1,2 @@
+# session.golden is written by: go test ./examples/telephone/cmd/telephone -update
+*.golden linguist-generated=true

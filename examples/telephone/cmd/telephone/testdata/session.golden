@@ -1,0 +1,120 @@
+the line is quiet. type help for commands.
+commands:
+  lift             pick up the receiver
+  hang             put the receiver down
+  dial 5551234     dial a number, one digit at a time
+  ring alice       an incoming call from alice
+  answer           the far end answers
+  hangup-remote    the far end hangs up (or the caller gives up)
+  wait             the dial timeout fires
+  help             this text
+  quit             leave
+  [Idle]
+~ dial tone ~
+(timer set: 15s)
+  [DialTone]
+(silence)
+(timer cancelled)
+(timer set: 15s)
+(timer cancelled)
+(exchange: looking for 5551234)
+brrr... brrr... (ring-back: it is ringing at the far end)
+  [RingBack: 5551234]
+(silence)
+(line open: you may speak)
+  [Talking: 5551234]
+  [Talking: 5551234]
+(line closed)
+  [Idle]
+~ dial tone ~
+(timer set: 15s)
+  [DialTone]
+(silence)
+(timer cancelled)
+(timer set: 15s)
+(timer cancelled)
+(exchange: looking for 5550000)
+beep beep beep (busy)
+  [BusyTone: 5550000]
+(silence)
+  [Idle]
+~ dial tone ~
+(timer set: 15s)
+  [DialTone]
+(silence)
+(timer cancelled)
+(timer set: 15s)
+(timer cancelled)
+(exchange: looking for 4441234)
+a recorded voice says: the number you have dialled is not in service
+  [Recording: 4441234]
+(silence)
+  [Idle]
+~ dial tone ~
+(timer set: 15s)
+  [DialTone]
+(silence)
+(timer cancelled)
+(timer set: 15s)
+(timer cancelled)
+a recorded voice says: the number you have dialled is not in service
+  [Recording: 1234567]
+(silence)
+  [Idle]
+~ dial tone ~
+(timer set: 15s)
+  [DialTone]
+(silence)
+(timer cancelled)
+WAAH-OOH WAAH-OOH (the receiver has been off the hook too long)
+  [Warble]
+(silence)
+  [Idle]
+~ dial tone ~
+(timer set: 15s)
+  [DialTone]
+(silence)
+(timer cancelled)
+(timer set: 15s)
+  [Dialing: 555]
+(timer cancelled)
+WAAH-OOH WAAH-OOH (the receiver has been off the hook too long)
+  [Warble: 555]
+(silence)
+  [Idle]
+(alice is calling)
+brrring brrring
+  [Ringing]
+(the exchange tells bob: busy)
+  [Ringing]
+(the bell stops)
+  [Idle]
+(carol is calling)
+brrring brrring
+  [Ringing]
+(the bell stops)
+(line open: you may speak)
+  [Talking]
+(line closed)
+beep beep beep (busy)
+  [Disconnected]
+(silence)
+  [Idle]
+~ dial tone ~
+(timer set: 15s)
+  [DialTone]
+(silence)
+(timer cancelled)
+(timer set: 15s)
+(timer cancelled)
+(exchange: looking for 5551234)
+brrr... brrr... (ring-back: it is ringing at the far end)
+  [RingBack: 5551234]
+(silence)
+  [Idle]
+  [Idle]
+dial what? for example: dial 5551234
+  [Idle]
+ring who? for example: ring alice
+  [Idle]
+?? "nonsense": unknown command, try help
