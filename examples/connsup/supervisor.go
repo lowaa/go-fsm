@@ -269,12 +269,12 @@ func (s *Supervisor) afterEvent(_ context.Context, h *handled) {
 // observer records, for Processed, whether the machine ignored the event.
 type observer Supervisor
 
-func (o *observer) Microstep(Event, []string, *fsm.Snapshot[State], *fsm.Snapshot[State]) {
+func (o *observer) Microstep(*fsm.Microstep[State, Event]) {
 	o.ignored = false
 }
 
-func (o *observer) Dropped(_ Event, unhandled bool, _ *fsm.Snapshot[State]) {
-	o.ignored = !unhandled
+func (o *observer) Dropped(d *fsm.Drop[State, Event]) {
+	o.ignored = !d.Unhandled
 }
 
 func statusOf(leaves []State, c *Context) Status {

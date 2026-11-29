@@ -578,16 +578,16 @@ type lockedObserver[S comparable, E any] struct {
 	obs fsm.Observer[S, E]
 }
 
-func (l *lockedObserver[S, E]) Microstep(ev E, transitions []string, from, to *fsm.Snapshot[S]) {
+func (l *lockedObserver[S, E]) Microstep(m *fsm.Microstep[S, E]) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.obs.Microstep(ev, transitions, from, to)
+	l.obs.Microstep(m)
 }
 
-func (l *lockedObserver[S, E]) Dropped(ev E, unhandled bool, in *fsm.Snapshot[S]) {
+func (l *lockedObserver[S, E]) Dropped(d *fsm.Drop[S, E]) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.obs.Dropped(ev, unhandled, in)
+	l.obs.Dropped(d)
 }
 
 // numberStates gives each state its rank in text order, once, so sorting by

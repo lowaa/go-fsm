@@ -195,7 +195,7 @@ func TestOptions(t *testing.T) {
 func TestNilSnapshotLogsNoLeaves(t *testing.T) {
 	var buf bytes.Buffer
 	o := fsmslog.New[state, kind, event](logger(&buf))
-	o.Microstep(event{goKind}, nil, nil, nil)
+	o.Microstep(&fsm.Microstep[state, event]{Event: event{goKind}})
 	got := lines(t, &buf)
 	require.Len(t, got, 1)
 	assert.Nil(t, got[0]["from"])

@@ -188,7 +188,7 @@ func TestObserverWithoutACommitHookSeesSnapshots(t *testing.T) {
 
 type snapObserver struct{ from, to []*Snapshot[string] }
 
-func (o *snapObserver) Microstep(_ ev, _ []string, from, to *Snapshot[string]) {
-	o.from, o.to = append(o.from, from), append(o.to, to)
+func (o *snapObserver) Microstep(m *Microstep[string, ev]) {
+	o.from, o.to = append(o.from, m.From), append(o.to, m.To)
 }
-func (o *snapObserver) Dropped(ev, bool, *Snapshot[string]) {}
+func (o *snapObserver) Dropped(*Drop[string, ev]) {}

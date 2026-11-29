@@ -95,8 +95,8 @@ type fuzzRun struct {
 	failing bool
 }
 
-func (r *fuzzRun) Microstep(ev, []string, *Snapshot[string], *Snapshot[string]) { r.steps++ }
-func (r *fuzzRun) Dropped(ev, bool, *Snapshot[string])                          {}
+func (r *fuzzRun) Microstep(*Microstep[string, ev]) { r.steps++ }
+func (r *fuzzRun) Dropped(*Drop[string, ev])        {}
 
 func (r *fuzzRun) commit(context.Context, *Commit[string, ev, *fctx]) error {
 	if r.failing {

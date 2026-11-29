@@ -7,6 +7,7 @@ package fsm
 import (
 	"context"
 	"errors"
+	"slices"
 )
 
 // HasKind is what an event must be: transitions match on its kind.
@@ -192,19 +193,37 @@ type Result[Event, Effect any] struct {
 
 // Commit is what the commit hook saves: the move, and the context before and
 // after the microstep's actions. The hook must not keep or change the
-// contexts: After becomes the live one.
+// contexts: After becomes the live one. The move is the hook's own copy.
 type Commit[State comparable, Event, Ctx any] struct {
-	Event         Event
-	From, To      *Snapshot[State]
+	Microstep[State, Event]
 	Before, After Ctx
-	// Transitions names the microstep's transitions, in the order they ran.
-	// It's empty for Start's initial microstep.
-	Transitions []string
-	// Taken is the same transitions, with where each came from and went.
+}
+
+// Microstep is one microstep's move: what the commit hook saves, and what
+// the Observer is told once it has committed. Each gets a copy of its own,
+// which it may keep or change.
+type Microstep[State comparable, Event any] struct {
+	Event Event
+	// Start is set for Start's initial microstep, whose From is empty and
+	// which takes no transition.
+	Start    bool
+	From, To *Snapshot[State]
+	// Taken is the microstep's transitions, in the order they ran, with
+	// where each came from and went.
 	Taken []Taken[State]
 	// Notes are the details the actions added with Out.Note, in the order
 	// they ran.
 	Notes []Note[State]
+}
+
+// Drop is an event that no transition took, for Observer.Dropped.
+type Drop[State comparable, Event any] struct {
+	Event Event
+	// Unhandled is set when nothing handled the event; when false, a
+	// transition ignored it on purpose.
+	Unhandled bool
+	// In is the snapshot it was dropped in.
+	In *Snapshot[State]
 }
 
 // Note is a detail an action added with Out.Note, with where it came from,
@@ -216,8 +235,11 @@ type Note[State comparable] struct {
 	// Taken.Region. It is the zero value outside any parallel state.
 	Region State
 	// Transition names the transition whose action, or whose branch's
-	// action, added the note. It is empty for an entry or exit action.
+	// action, added the note, and Taken is its index in the microstep's
+	// Taken, as names needn't be unique. For an entry or exit action,
+	// Transition is empty and Taken is -1.
 	Transition string
+	Taken      int
 }
 
 // Taken is one transition of a microstep.
@@ -239,10 +261,41 @@ type Taken[State comparable] struct {
 type CommitFunc[State comparable, Event, Ctx any] func(ctx context.Context, c *Commit[State, Event, Ctx]) error
 
 // Observer is told of each microstep that committed, and of each event that
-// was ignored or unhandled, with the snapshot it was dropped in.
+// was ignored or unhandled. It's told in structs, so what it's told can grow
+// without breaking it. Observers tells several.
 type Observer[State comparable, Event any] interface {
-	Microstep(ev Event, transitions []string, from, to *Snapshot[State])
-	Dropped(ev Event, unhandled bool, in *Snapshot[State])
+	Microstep(m *Microstep[State, Event])
+	Dropped(d *Drop[State, Event])
+}
+
+// Observers is an Observer that tells each of obs in turn, nil ones left
+// out, each with a copy of its own.
+func Observers[State comparable, Event any](obs ...Observer[State, Event]) Observer[State, Event] {
+	return observers[State, Event](slices.DeleteFunc(slices.Clone(obs), func(o Observer[State, Event]) bool { return o == nil }))
+}
+
+type observers[S comparable, E any] []Observer[S, E]
+
+func (os observers[S, E]) Microstep(m *Microstep[S, E]) {
+	for i, o := range os {
+		if i < len(os)-1 {
+			o.Microstep(m.clone())
+		} else {
+			o.Microstep(m)
+		}
+	}
+}
+
+func (os observers[S, E]) Dropped(d *Drop[S, E]) {
+	for i, o := range os {
+		if i < len(os)-1 {
+			c := *d
+			c.In = d.In.clone()
+			o.Dropped(&c)
+		} else {
+			o.Dropped(d)
+		}
+	}
 }
 
 // Options tunes a machine; nil means the defaults.
@@ -266,3 +319,28 @@ var (
 	ErrStarted         = errors.New("fsm: already started")
 	ErrInvalidSpec     = errors.New("fsm: invalid spec")
 )
+
+func (s *Snapshot[S]) clone() *Snapshot[S] {
+	if s == nil {
+		return nil
+	}
+	c := &Snapshot[S]{Leaves: slices.Clone(s.Leaves)}
+	if s.History != nil {
+		c.History = make(map[S][]S, len(s.History))
+		for p, rec := range s.History {
+			c.History[p] = slices.Clone(rec)
+		}
+	}
+	return c
+}
+
+func (m *Microstep[S, E]) clone() *Microstep[S, E] {
+	c := *m
+	c.From, c.To = m.From.clone(), m.To.clone()
+	c.Taken = slices.Clone(m.Taken)
+	for i := range c.Taken {
+		c.Taken[i].Branches = slices.Clone(c.Taken[i].Branches)
+	}
+	c.Notes = slices.Clone(m.Notes)
+	return &c
+}

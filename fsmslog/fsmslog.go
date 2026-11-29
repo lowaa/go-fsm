@@ -60,24 +60,43 @@ func New[State, Kind comparable, Event fsm.HasKind[Kind]](logger *slog.Logger, o
 var _ fsm.Observer[int, fsm.HasKind[int]] = (*Observer[int, int, fsm.HasKind[int]])(nil)
 
 // Microstep logs a committed microstep: the event's kind, the transitions
-// taken, and the leaves before and after. from is empty for the initial entry.
-func (o *Observer[S, K, E]) Microstep(ev E, transitions []string, from, to *fsm.Snapshot[S]) {
-	o.log(o.level, "fsm microstep", ev,
-		slog.Any("transitions", transitions),
-		slog.Any("from", leaves(from)),
-		slog.Any("to", leaves(to)),
-	)
+// taken, the leaves before and after, and the notes, if any. From is empty
+// for the initial entry.
+func (o *Observer[S, K, E]) Microstep(m *fsm.Microstep[S, E]) {
+	if !o.logger.Enabled(context.Background(), o.level) {
+		return
+	}
+	names := make([]string, len(m.Taken))
+	for i, tk := range m.Taken {
+		names[i] = tk.Name
+	}
+	attrs := []slog.Attr{
+		slog.Any("transitions", names),
+		slog.Any("from", leaves(m.From)),
+		slog.Any("to", leaves(m.To)),
+	}
+	if len(m.Notes) > 0 {
+		notes := make([]string, len(m.Notes))
+		for i, n := range m.Notes {
+			notes[i] = n.Text
+		}
+		attrs = append(attrs, slog.Any("notes", notes))
+	}
+	o.log(o.level, "fsm microstep", m.Event, attrs...)
 }
 
 // Dropped logs an event no transition took, with the leaves it was dropped
 // in: at Warn when it was unhandled, at Debug when a transition ignored it
 // on purpose.
-func (o *Observer[S, K, E]) Dropped(ev E, unhandled bool, in *fsm.Snapshot[S]) {
-	if unhandled {
-		o.log(slog.LevelWarn, "fsm unhandled event", ev, slog.Any("in", leaves(in)))
+func (o *Observer[S, K, E]) Dropped(d *fsm.Drop[S, E]) {
+	level, msg := slog.LevelDebug, "fsm ignored event"
+	if d.Unhandled {
+		level, msg = slog.LevelWarn, "fsm unhandled event"
+	}
+	if !o.logger.Enabled(context.Background(), level) {
 		return
 	}
-	o.log(slog.LevelDebug, "fsm ignored event", ev, slog.Any("in", leaves(in)))
+	o.log(level, msg, d.Event, slog.Any("in", leaves(d.In)))
 }
 
 func (o *Observer[S, K, E]) log(level slog.Level, msg string, ev E, attrs ...slog.Attr) {

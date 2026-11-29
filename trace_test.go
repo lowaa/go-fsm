@@ -142,12 +142,12 @@ func (r *tracer) commit(_ context.Context, c *Commit[string, ev, *gctx]) error {
 	require.NotSame(r.t, c.Before, c.After, "and After its clone")
 	require.Equal(r.t, snapText(c.From), snapText(r.m.Snapshot()), "the snapshot is From's until the commit returns")
 	if r.refuse {
-		fmt.Fprintf(r.sb, "  refused %v\n", c.Transitions)
+		fmt.Fprintf(r.sb, "  refused %v\n", takenNames(c.Taken))
 		return errors.New("refused")
 	}
 	r.saved++
 	r.from, r.to, r.live = c.From, c.To, c.After
-	fmt.Fprintf(r.sb, "  commit %s/%d %s -> %s %v N=%d->%d\n", c.Event.kind, c.Event.n, snapText(c.From), snapText(c.To), c.Transitions, c.Before.N, c.After.N)
+	fmt.Fprintf(r.sb, "  commit %s/%d %s -> %s %v N=%d->%d\n", c.Event.kind, c.Event.n, snapText(c.From), snapText(c.To), takenNames(c.Taken), c.Before.N, c.After.N)
 	for _, tk := range c.Taken {
 		fmt.Fprintf(r.sb, "    taken %q region=%q %q->%q branches=%q\n", tk.Name, tk.Region, tk.From, tk.To, tk.Branches)
 	}
@@ -157,15 +157,15 @@ func (r *tracer) commit(_ context.Context, c *Commit[string, ev, *gctx]) error {
 	return nil
 }
 
-func (r *tracer) Microstep(e ev, transitions []string, from, to *Snapshot[string]) {
+func (r *tracer) Microstep(m *Microstep[string, ev]) {
 	r.steps++
-	require.Equal(r.t, r.from, from, "the observer gets the commit's snapshot before")
-	require.Equal(r.t, r.to, to, "and after")
-	fmt.Fprintf(r.sb, "  observed %s/%d %q\n", e.kind, e.n, transitions)
+	require.Equal(r.t, r.from, m.From, "the observer gets the commit's snapshot before")
+	require.Equal(r.t, r.to, m.To, "and after")
+	fmt.Fprintf(r.sb, "  observed %s/%d %q\n", m.Event.kind, m.Event.n, takenNames(m.Taken))
 }
 
-func (r *tracer) Dropped(e ev, unhandled bool, in *Snapshot[string]) {
-	fmt.Fprintf(r.sb, "  dropped %s/%d unhandled=%v in %s\n", e.kind, e.n, unhandled, snapText(in))
+func (r *tracer) Dropped(d *Drop[string, ev]) {
+	fmt.Fprintf(r.sb, "  dropped %s/%d unhandled=%v in %s\n", d.Event.kind, d.Event.n, d.Unhandled, snapText(d.In))
 }
 
 // traceRun runs one generated definition through evs, writing what it sees

@@ -57,7 +57,7 @@ func (m *Machine[S, K, E, C, F]) Start(ctx context.Context, ev E) (*Result[E, F]
 	defer m.leave()
 	entry := newEntry(m.def, nil)
 	entry.descend(m.def.root)
-	st := &step[S, K, E, C, F]{m: m, ev: ev, next: entry.active(make([]bool, len(m.def.states))), records: m.records, entries: entry.order()}
+	st := &step[S, K, E, C, F]{m: m, ev: ev, next: entry.active(make([]bool, len(m.def.states))), records: m.records, entries: entry.order(), start: true}
 	if err := st.execute(ctx, res); err != nil {
 		return res, err
 	}
