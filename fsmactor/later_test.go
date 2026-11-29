@@ -94,8 +94,8 @@ func TestLaterRunsOnTheActorBetweenEvents(t *testing.T) {
 
 // A Later never runs after Close: not one still armed, not one whose Stop
 // lost the race, and not one queued behind the event in hand, which Close
-// drops with the mailbox. (The loop taking one just as Close cancels the
-// actor's context is a narrower window, which no test stages.)
+// drops with the mailbox. TestBetweenTakenAsCloseCancelsIsDropped stages the
+// narrower window, the loop taking one just as Close cancels.
 func TestLaterNeverAfterClose(t *testing.T) {
 	r := newRig(t).run()
 	ran := make(chan struct{}, 4)
@@ -153,6 +153,46 @@ func TestGoScopedForAnInactiveScopeOutsideTheRunner(t *testing.T) {
 		r.run()
 		recv(t, recv(t, started, "scoped work").Done(), "cancel after AfterEvent")
 	})
+}
+
+// gateCtx holds up its first Err call, which is the actor's begin() checking
+// whether the poster gave up: the one place owner code runs between the loop
+// taking an envelope and runBetween's check of the actor's context.
+type gateCtx struct {
+	context.Context
+	once    sync.Once
+	in      chan struct{}
+	release chan struct{}
+}
+
+func (g *gateCtx) Err() error {
+	g.once.Do(func() {
+		close(g.in)
+		<-g.release
+	})
+	return g.Context.Err()
+}
+
+// The narrow window: the loop has taken something to run between events (an
+// Inspect here, a Later's the same path) just as Close cancels the actor's
+// context. It is dropped, not run.
+func TestBetweenTakenAsCloseCancelsIsDropped(t *testing.T) {
+	r := newRig(t).run()
+	cancelled := make(chan struct{})
+	r.a.work.Go(func(ctx context.Context) (event, bool) {
+		<-ctx.Done()
+		close(cancelled)
+		return event{}, false
+	})
+	g := &gateCtx{Context: context.Background(), in: make(chan struct{}), release: make(chan struct{})}
+	done := r.inspect(g, func(fsm.View[st], *tctx) { t.Error("ran after Close cancelled the actor") })
+	recv(t, g.in, "the actor checking the Inspect")
+	closed := make(chan error, 1)
+	go func() { closed <- r.close() }()
+	recv(t, cancelled, "the actor's context cancelled")
+	close(g.release)
+	require.ErrorIs(t, recv(t, done, "the Inspect's answer"), ErrDropped)
+	require.NoError(t, recv(t, closed, "Close"))
 }
 
 // A Later that re-arms itself, as a backoff does, stops at Close.

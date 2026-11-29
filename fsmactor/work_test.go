@@ -2,8 +2,8 @@ package fsmactor
 
 import (
 	"context"
-	"runtime"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -49,33 +49,31 @@ func TestScopedWorkCancelledOnExit(t *testing.T) {
 }
 
 // Cleanup through AfterScope starts only once the scope's work has returned,
-// even when that work ignores its cancellation for a while.
+// even when that work ignores its cancellation for a while. It runs in a
+// synctest bubble: synctest.Wait returns only once every goroutine in it is
+// durably blocked, so a cleanup that started early would certainly have
+// reached the runner's jobs channel by then.
 func TestAfterScopeWaitsForTheScopesWork(t *testing.T) {
-	r := newRig(t).run()
-	r.post(event{k: kBegin, job: "stubborn add"})
-	r.next()
-	work := r.nextJob("stubborn add")
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t).run()
+		r.post(event{k: kBegin, job: "stubborn add"})
+		r.next()
+		work := r.nextJob("stubborn add")
 
-	r.post(event{k: kFinish, job: "remove"})
-	r.next()
-	recv(t, work.ctx.Done(), "cancel on exit")
-	r.sync()
-	// Correct code can't start the cleanup here, whatever the scheduling. A
-	// broken one would, on a goroutine of its own: yielding gives it the
-	// chance before the work is let go, so the negative run fails reliably.
-	// It is no wait for time, and the test never depends on it to pass.
-	for range 100 {
-		runtime.Gosched()
-	}
-	none(t, r.runner.jobs, "cleanup while the work runs")
+		r.post(event{k: kFinish, job: "remove"})
+		r.next()
+		recv(t, work.ctx.Done(), "cancel on exit")
+		synctest.Wait()
+		none(t, r.runner.jobs, "cleanup while the work runs")
 
-	work.succeed(note("late add"))
-	cleanup := r.nextJob("remove")
-	assert.Equal(t, []string{"start stubborn add", "return stubborn add", "start remove"}, r.runner.history())
-	// The work's outcome is posted before the cleanup can start.
-	assert.Equal(t, []string{"late add"}, r.next().log)
-	cleanup.succeed(note("removed"))
-	assert.Equal(t, []string{"late add", "removed"}, r.next().log)
+		work.succeed(note("late add"))
+		cleanup := r.nextJob("remove")
+		assert.Equal(t, []string{"start stubborn add", "return stubborn add", "start remove"}, r.runner.history())
+		// The work's outcome is posted before the cleanup can start.
+		assert.Equal(t, []string{"late add"}, r.next().log)
+		cleanup.succeed(note("removed"))
+		assert.Equal(t, []string{"late add", "removed"}, r.next().log)
+	})
 }
 
 func TestAfterScopeWithNothingRunningStartsAtOnce(t *testing.T) {

@@ -37,34 +37,31 @@ func (b *bareWork) close() {
 }
 
 // The work's outcome is posted before its scope counts it as returned, so
-// the cleanup's own event can never overtake it.
-func TestOutcomePostedBeforeTheCleanupStarts(t *testing.T) {
-	posted, release := make(chan event), make(chan struct{})
-	b := newBareWork(t, func(ev event) {
-		posted <- ev
-		<-release
+// the cleanup's own event can never overtake it. Deterministic: the post
+// checks, on the work's own goroutine, whether the scope already counts the
+// job as returned, so program order decides it, not scheduling.
+func TestOutcomePostedBeforeTheScopeReleasesTheJob(t *testing.T) {
+	var job *scopedJob
+	posted := make(chan struct{})
+	b := newBareWork(t, func(event) {
+		select {
+		case <-job.done:
+			t.Error("the scope released its job before the outcome was posted")
+		default:
+		}
+		close(posted)
 	})
-	finish := make(chan struct{})
+	captured := make(chan struct{})
 	b.w.GoScoped(busy, func(context.Context) (event, bool) {
-		<-finish
+		<-captured
 		return note("work"), true
 	})
-	started := make(chan struct{}, 1)
-	b.w.AfterScope(busy, func(context.Context) (event, bool) {
-		started <- struct{}{}
-		return event{}, false
-	})
-
-	close(finish)
-	assert.Equal(t, "work", recv(t, posted, "the work's outcome").arg)
-	// As in TestAfterScopeWaitsForTheScopesWork: a chance for a broken
-	// ordering to show, never what the test relies on to pass.
-	for range 100 {
-		runtime.Gosched()
-	}
-	none(t, started, "cleanup before the outcome was posted")
-	close(release)
-	recv(t, started, "cleanup")
+	b.w.mu.Lock()
+	job = b.w.scopes[busy][0]
+	b.w.mu.Unlock()
+	close(captured)
+	recv(t, posted, "the outcome")
+	recv(t, job.done, "the job returned")
 	b.close()
 	recv(t, b.w.done, "done")
 }
