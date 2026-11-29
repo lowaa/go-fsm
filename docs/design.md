@@ -132,7 +132,7 @@ m.Can(ev)                                // whether ev would be handled, guards 
 
 type Options[State comparable, Event any] struct {
     MaxChain int                         // raised events per Fire; default 64
-    Observer Observer[State, Event]      // told of each microstep, and of ignored and unhandled events
+    Observer Observer[State, Event]      // told of each microstep, and of ignored and unhandled events; fsm.Observers tees several
 }
 
 // A View is a read-only look at the configuration, for guards and actions
@@ -172,12 +172,18 @@ type Result[Event, Effect any] struct {
 // after the microstep's actions. The hook reads them and must not keep or
 // change them: After becomes the live context.
 type Commit[State comparable, Event, Ctx any] struct {
-    Event         Event
-    From, To      *Snapshot[State]
+    Microstep[State, Event]              // the move, as the observer is told it
     Before, After Ctx
-    Transitions   []string               // the transitions' names, in the order they ran
-    Taken         []Taken[State]         // the same transitions, with where each came from and went
-    Notes         []Note[State]          // what the actions noted, in the order they ran
+}
+
+// Microstep is one microstep's move: what the commit hook saves, and what the
+// observer is told once it has committed. Each gets a copy of its own.
+type Microstep[State comparable, Event any] struct {
+    Event    Event
+    Start    bool                        // Start's initial microstep, whose From is empty
+    From, To *Snapshot[State]
+    Taken    []Taken[State]              // the transitions, in the order they ran; none for Start's
+    Notes    []Note[State]               // what the actions noted, in the order they ran
 }
 
 // Note is one detail an action added with Out.Note, with where it came from.
@@ -185,6 +191,19 @@ type Note[State comparable] struct {
     Text       string
     Region     State                     // the innermost region holding the action's state or transition's source; zero outside any parallel state
     Transition string                    // the transition whose action (or branch's) added it; empty for an entry or exit action
+    Taken      int                       // that transition's index in Taken; -1 for an entry or exit action
+}
+
+// An Observer is told of each microstep that committed, and of each event
+// that was ignored or unhandled. fsm.Observers(a, b) tells several.
+type Observer[State comparable, Event any] interface {
+    Microstep(m *Microstep[State, Event])
+    Dropped(d *Drop[State, Event])
+}
+type Drop[State comparable, Event any] struct {
+    Event     Event
+    Unhandled bool                       // false: a transition ignored it on purpose
+    In        *Snapshot[State]           // where it was dropped
 }
 
 // Taken is one transition of a microstep.
@@ -441,7 +460,7 @@ Exclusive guards can't be checked statically. `ErrAmbiguous` catches them when t
 - **`def.Mermaid()`:** draws the definition as a state diagram, with regions as parallel blocks, guards as edge labels, and choice branches numbered in order. It leaves `Ignore` transitions out, as self-loops that say nothing happens: in slop-bot's agent machine they were over half the edges. `Mermaid(fsm.ShowIgnores())` draws them. `Describe()` always lists them. slop-bot's docs can embed the agent machine and regenerate it, with a golden test so the diagram can't drift from the code.
 - **`def.States()`:** every state's ID in document order, pseudo-states included, for an owner's own tables and checks.
 - **`def.Describe()`:** a text listing of the definition: the state tree, indented, with each state's transitions under it. It's the reading view of the hierarchy for anyone without a diagram renderer, agents included, and it gets a golden test too.
-- **An `Observer`** (`Options.Observer`): called with each microstep that committed, after the commit (its event, the names of its transitions, and the snapshots before and after). An aborted microstep is reported by `Fire`'s error instead. It's also called with each ignored or unhandled event, and the snapshot it was dropped in, so a test can check an event is never dropped where it mustn't be. The caller supplies the logger, as the repo's rule is to inject loggers. go-fsm doesn't log.
+- **An `Observer`** (`Options.Observer`): called with each microstep that committed, after the commit, as a `*Microstep`: the move the hook saved, without the contexts, in a copy of its own. An aborted microstep is reported by `Fire`'s error instead. It's also called with each ignored or unhandled event, as a `*Drop` with the snapshot it was dropped in, so a test can check an event is never dropped where it mustn't be. Both take a struct so that what they're told can grow without breaking every observer. `fsm.Observers(a, b, ...)` tells several, in order, so a logger and an owner's own observer can both watch. The caller supplies the logger, as the repo's rule is to inject loggers. go-fsm doesn't log.
 
 ## Helpers
 
@@ -521,10 +540,12 @@ These are sentinel errors, for checking with `errors.Is`. They wrap details: the
 - **A test helper,** `fsmtest.Exhaust(def, x)`, that explores the configurations reachable from `Start`, breadth first, and fires every event in each. It reports `ErrAmbiguous`, `ErrConflict` and `ErrUnhandled` cases, so a definition's guards and coverage are checked in its owner's own tests.
   - **It carries the context** each event leaves, since guards read it: a state reached only once the context has changed (a number dialled in full, a failure count used up) is explored too.
   - **`x.Key`** decides when two contexts count as the same configuration. Without it, the first context to reach a configuration wins. A key over unbounded data is cut off by `x.Limit`. An exploration a limit cut short sets `Report.Truncated`, and `AssertExhaustive` fails it unless `x.AllowTruncated` says that's expected: a limit too low would otherwise pass as proof.
-  - **The result lists the states visited.** `AssertExhaustive` fails for each problem `x.Allow` doesn't accept, and for each state in `x.Reach` never visited, so a test says which states it expects the exploration to cover, and a gap can't pass unnoticed.
+  - **The result lists the states visited.** `AssertExhaustive` fails for each problem `x.Allow` doesn't accept, and for each state in `x.Reach` never visited, so a test says which states it expects the exploration to cover, and a gap can't pass unnoticed. A test that reads one `Report` several ways, rather than through `AssertExhaustive`, asks `r.Unvisited(x.Reach)`.
+  - **Each problem says what kind it is,** in `Problem.Kind`: an event that failed, Start failing, a seed that didn't restore, a broken invariant, or a failed step check. `Problem.Seed` says which seed's exploration found it, the index into `x.From`, or -1 for Start's, as each configuration is explored once, by whichever path reached it first. `fsmtest.IsCheckFailure` accepts the problems the owner's own checks raised (an invariant, a step check, or a refusal by `x.OnCommit`), for a test that asserts those elsewhere.
+  - **An exploration with nothing to start from,** no `x.NewCtx` and no `x.From`, panics at once, saying so.
   - **`x.From`** adds seeds, each a snapshot and a context restored as a starting point, for states that are costly to reach by events, such as those a recorded run passed through. With no `x.NewCtx`, only the seeds are explored.
   - **`x.Invariant`** is checked on every machine the exploration reaches, the seeds' and Start's included, and a failure is a problem wrapping `fsmtest.ErrInvariant`, with the configuration that broke it in `Reached`. Each broken configuration is reported once, by the first event found to reach it. It's the rule a definition must keep in every state, such as "a lease is held only while attached", checked across every path to it.
-  - **`x.Step`** is checked after every event that succeeded, Start's included, given the configuration it was fired in, the event, the effects its `Fire` returned (its raised events' included), and the machine and context it left. It's for rules about what a step does rather than where it lands, such as "no step emits `Finish` twice", which an invariant can't see. It isn't given the seeds, which no event reached. A failure is a problem wrapping `fsmtest.ErrStep`, apart from an invariant's `ErrInvariant` so an `Allow` func can tell them apart, with the configuration reached in `Reached`. Each step is checked once, as each configuration's events are fired once.
+  - **`x.Step`** is checked after every event that succeeded, Start's included, given the configuration it was fired in, the event, the effects its `Fire` returned (its raised events' included), and the machine and context it left. It's for rules about what a step does rather than where it lands, such as "no step emits `Finish` twice", which an invariant can't see. It isn't given the seeds, which no event reached. For Start's step, `Step.Start` is set and `From` is the empty snapshot, as in a `Commit`. Its context is a copy, so the check may change it. A failure is a problem wrapping `fsmtest.ErrStep`, apart from an invariant's `ErrInvariant` so an `Allow` func can tell them apart, with the configuration reached in `Reached`. Each step is checked once, as each configuration's events are fired once.
   - **`x.Observer`** is given to every machine the exploration makes, to watch each microstep.
   - **`x.OnCommit`** is set as the commit hook of every machine the exploration makes, Start's included, so the owner's hook, such as the mapping from a commit to a stored row, runs on every explored step. An error refuses the commit, as it would in the owner, and shows as a problem wrapping `fsm.ErrCommit`. With several workers it's called in no fixed order, so the hook must decide from its own commit only, for the report to be the same whatever their number.
   - **The report counts** the configurations explored and the events fired, for a sense of an exploration's size.
@@ -675,3 +696,11 @@ From slop-bot's adoption on v0.4.0 (a commit hook that persists each step, and i
 30. **`Observer.Dropped` gets the snapshot** the event was dropped in, as `Microstep` gets the snapshots it moved between. Every `Observer` needs the new parameter.
 31. **`fsmtest.Exploration` gains the `Effect` type parameter,** for `x.Step`, a check given each step's event and effects. It also gains `x.OnCommit`, the owner's commit hook run on every explored step, and the report counts the configurations explored and the events fired.
 32. **Start's event may be the zero `Event`:** the engine never calls its `Kind`, so an owner needn't keep a kind for it.
+
+From the tech-debt review, approved by the user for v0.6.0, 2026-11-30, with slop-bot's agreement. They change the API, as a v0 release may, so that later growth doesn't:
+
+33. **The observer is told in structs:** `Microstep(*Microstep)` and `Dropped(*Drop)`, so what it's told can grow without breaking every observer, as decision 30 did. `Commit` embeds the `Microstep`, so the hook and the observer are told the same move, each in a copy of its own. `fsm.Observers` tees several.
+34. **`Commit.Transitions` goes:** it was `Taken[i].Name`.
+35. **Start is a flag, not an empty `From`:** `Microstep.Start` and `fsmtest.Step.Start`, with `From` the empty snapshot in both.
+36. **`Note.Taken`** is the index of the note's transition in `Taken`, as names needn't be unique.
+37. **`fsmtest`'s report says more and asks less:** `Problem.Kind` and `Problem.Seed`, `IsCheckFailure`, `Report.Unvisited`, a `Step` given a copy of the context, and an `Exploration` with nothing to start from caught at once. `fsmactor.Post` loses the options it ignored.

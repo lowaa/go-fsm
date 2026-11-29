@@ -76,7 +76,7 @@ func (a *Actor[...]) Run(ctx context.Context) error
 
 // Post queues ev. It fails with ErrClosed after Close. Its ctx bounds only
 // the queuing: once Post returns nil, the event is never withdrawn.
-func (a *Actor[...]) Post(ctx context.Context, ev Event, opts ...PostOption) error
+func (a *Actor[...]) Post(ctx context.Context, ev Event) error
 
 // Call queues the event make builds from the call's ID, and waits for its
 // reply. ctx bounds the wait: done before the actor begins the event, the
