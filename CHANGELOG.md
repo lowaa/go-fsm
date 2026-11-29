@@ -2,7 +2,7 @@
 
 What each release changed. A **breaking** change says how to move to it. Before 1.0, a minor release may break the API. The design behind each change is in `docs/design.md` (its Decisions) and `docs/fsmactor.md`.
 
-## Unreleased
+## v0.5.1
 
 ### Fixed
 - **`Define` copies the spec.** Before, a `Definition` kept pointers into the caller's `Spec`, so changing the spec after `Define` changed the definition, even into shapes `Define` would have rejected.
@@ -16,6 +16,7 @@ What each release changed. A **breaking** change says how to move to it. Before 
 - **`fsmactor`: `Done` waits until the actor is done with its clock,** a timer still being armed when `Close` came included.
 
 ### Docs
+- A changelog: this file.
 - Start's entry actions are given the event passed to `Start`, which may be the zero `Event`, so they must handle it.
 
 ## v0.5.0
