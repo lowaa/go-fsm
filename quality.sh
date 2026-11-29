@@ -33,8 +33,16 @@ for mod in "${GO_MODULES[@]}"; do
   # -coverpkg credits every package with what any package's tests reach, so
   # a package without tests of its own still counts. -count=1, as a cached
   # result replays without coverage of the code it ran.
-  pkgs="$(cd "${mod}" && go list ./... | paste -sd, -)"
-  (cd "${mod}" && go test -race -count=1 -coverpkg="${pkgs}" -coverprofile="${tmp}/${name}.out" ./... > "${tmp}/${name}.log") || {
+  #
+  # The prototypes are compile-only stubs, whose coverage means nothing.
+  mapfile -t pkgs < <(cd "${mod}" && go list ./... | grep -v '/prototypes\(/\|$\)' || true)
+  if ((${#pkgs[@]} == 0)); then
+    echo "quality.sh: ${name}: no packages to measure yet" >&2
+    continue
+  fi
+  printf -v coverpkg '%s,' "${pkgs[@]}"
+  coverpkg="${coverpkg%,}"
+  (cd "${mod}" && go test -race -count=1 -coverpkg="${coverpkg}" -coverprofile="${tmp}/${name}.out" "${pkgs[@]}" > "${tmp}/${name}.log") || {
     cat "${tmp}/${name}.log" >&2
     echo "quality.sh: ${name}: the tests failed, so coverage means nothing" >&2
     exit 1

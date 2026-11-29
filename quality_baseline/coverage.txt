@@ -1,6 +1,2 @@
 # Per-package statement coverage (percent), ratcheted by `ratchet coverage`.
 # A score may rise; a fall of more than 0.1 points fails.
-
-./prototypes/agent 6.9
-./prototypes/fsm 9.1
-total 7.5

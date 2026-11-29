@@ -53,7 +53,7 @@ The first run builds the pinned tools into `~/.cache/go-fsm/`, which takes a few
 
 This runs each module's tests once, with `-coverpkg` set to all of the module's packages, so a package's coverage counts what any test reaches. `ratchet coverage` then compares the result with the module's `quality_baseline/coverage.txt`.
 
-- **Regresses when** a package or the total is more than 0.1 points below its baseline, or a package that isn't in the baseline is under **80%**. Generated files (`// Code generated ... DO NOT EDIT.`) are left out.
+- **Regresses when** a package or the total is more than 0.1 points below its baseline, or a package that isn't in the baseline is under **80%**. Generated files (`// Code generated ... DO NOT EDIT.`) are left out. So are `prototypes/`: they're compile-only stubs, so their coverage means nothing.
 - **After an improvement,** run `./quality.sh --prune`. It raises entries that improved, adds new packages that reach 80%, and drops packages whose source is gone. It never lowers anything.
 - **`./quality.sh --rebaseline`** accepts the current numbers, whatever they are. Only do it deliberately, alone in its commit, with the commit message saying why.
 
