@@ -144,22 +144,31 @@ func TestWorkAfterClose(t *testing.T) {
 }
 
 // AfterScope cleanup that was waiting when Close came still runs, once the
-// work has returned, with its context done.
+// work has returned. Its context isn't cancelled with the actor's, so the
+// cleanup can still do its I/O, but it ends when Close's ctx does.
 func TestAfterScopeOwedAtClose(t *testing.T) {
 	r := newRig(t).run()
 	r.post(event{k: kBegin, job: "stubborn add"})
 	r.next()
 	work := r.nextJob("stubborn add")
-	r.post(event{k: kFinish, job: "remove"})
+	r.post(event{k: kFinish, job: "stubborn remove"})
 	r.next()
 
 	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	require.ErrorIs(t, r.a.Close(ctx), ErrCloseTimeout)
+	closed := make(chan error, 1)
+	go func() { closed <- r.a.Close(ctx) }()
+	r.a.work.mu.Lock()
+	actx := r.a.work.ctx
+	r.a.work.mu.Unlock()
+	recv(t, actx.Done(), "the actor's context cancelled by Close")
 	work.end()
-	cleanup := r.nextJob("remove")
-	require.Error(t, cleanup.ctx.Err())
-	cleanup.succeed(note("dropped"))
+	cleanup := r.nextJob("stubborn remove")
+	require.NoError(t, cleanup.ctx.Err(), "owed cleanup can still do its work")
+
+	cancel()
+	require.ErrorIs(t, recv(t, closed, "Close"), ErrCloseTimeout)
+	recv(t, cleanup.ctx.Done(), "the cleanup's context ended with Close's")
+	cleanup.end()
 	recv(t, r.a.Done(), "Done")
 }
 

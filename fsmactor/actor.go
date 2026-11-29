@@ -292,6 +292,9 @@ func (a *Actor[S, K, E, C, F]) afterEvent(ctx context.Context) {
 // it can't see that goroutine return, so it waits for all of ctx.
 func (a *Actor[S, K, E, C, F]) Close(ctx context.Context) error {
 	a.shutdown()
+	// Cleanup still owed runs on within ctx's bound, and no longer.
+	stop := a.work.boundCleanup(ctx)
+	defer stop()
 	select {
 	case <-a.work.done:
 		return nil

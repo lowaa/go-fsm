@@ -256,7 +256,7 @@ The design above was silent on these, or, in two places, couldn't be built as wr
 **Work and timers**
 - **`AfterScope` waits for the work `GoScoped` started for its scope before the call,** not for later work: the cleanup of one visit to a state doesn't wait for the next. Its `fn` runs under the actor's context, not the scope's.
 - **The work's outcome is posted before it counts as returned,** so the cleanup's event always follows the work's.
-- **Cleanup that is owed still runs.** An `AfterScope` registered before `Close` runs once the work returns, with its context done, and `Done` waits for it. Its event is dropped.
+- **Cleanup that is owed still runs, and can still do its work.** An `AfterScope` registered before `Close` runs once the work returns, and `Done` waits for it. Its context isn't the actor's, which `Close` cancels at once, or the design's own example, a `git worktree remove` after a cancelled `git worktree add`, would fail at shutdown. It is `context.WithoutCancel` of the actor's, so it keeps its values, and it ends when the `ctx` given to `Close` is done, or at `Done`. Its event is dropped.
 - **After `Close`, `Work` starts nothing:** `Go`, `GoScoped`, `AfterScope`, `After` and `Later` do nothing.
 - **A timer whose `Stop` lost the race** against its call posts nothing after `Close`, and `Done` waits for a call that had begun.
 - **`Clock`** is `AfterFunc(d, f) Timer`, with `Timer` an interface with `Stop() bool`, as `time.AfterFunc` returns. `AfterFunc` must not call `f` before it returns.

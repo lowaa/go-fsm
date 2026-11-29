@@ -38,6 +38,10 @@ type Work[State comparable, Event, Ctx any] struct {
 	scopes  map[State][]*scopedJob
 	timers  map[uint64]Timer
 	lastKey uint64
+	// cleanup is AfterScope's context: the actor's values, without its
+	// cancellation, ended by endCleanup.
+	cleanup    context.Context
+	endCleanup context.CancelFunc
 }
 
 // scopedJob is one piece of GoScoped work: done is closed once it has
@@ -93,16 +97,20 @@ func (w *Work[S, E, C]) GoScoped(scope S, fn func(ctx context.Context) (ev E, ok
 	})
 }
 
-// AfterScope runs fn, tracked like Go and under the actor's context, once
-// every piece of work GoScoped started for scope before this call has
-// returned: cleanup that must not race that work, such as removing a
-// worktree a cancelled `git worktree add` may still be making. With none
-// running, it starts at once. Once registered, fn runs even if the actor is
-// closed while it waits, as the cleanup it does is still owed; its ctx is
-// then done, and its event dropped.
+// AfterScope runs fn, tracked like Go, once every piece of work GoScoped
+// started for scope before this call has returned: cleanup that must not race
+// that work, such as removing a worktree a cancelled `git worktree add` may
+// still be making. With none running, it starts at once.
+//
+// Once registered, fn runs even if the actor is closed while it waits, as the
+// cleanup it does is still owed. So its ctx isn't the actor's, which Close
+// cancels at once, but one with the actor's values that ends only when the
+// ctx given to Close does, or at Done: `git worktree remove` still works
+// during a Close, within its bound. Its event is dropped after Close.
 func (w *Work[S, E, C]) AfterScope(scope S, fn func(ctx context.Context) (ev E, ok bool)) {
 	w.mu.Lock()
-	ctx, ok := w.enterLocked()
+	_, ok := w.enterLocked()
+	ctx := w.cleanup
 	var wait []chan struct{}
 	if ok {
 		for _, job := range w.scopes[scope] {
@@ -191,7 +199,20 @@ func (w *Work[S, E, C]) start(ctx context.Context) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.ctx = ctx
+	w.cleanup, w.endCleanup = context.WithCancel(context.WithoutCancel(ctx)) // #nosec G118 -- endLocked calls it at Done
 	w.running++
+}
+
+// boundCleanup ends the cleanup context when ctx, Close's, is done. The
+// returned func stops that, once Close has its answer.
+func (w *Work[S, E, C]) boundCleanup(ctx context.Context) (stop func() bool) {
+	w.mu.Lock()
+	end := w.endCleanup
+	w.mu.Unlock()
+	if end == nil {
+		return func() bool { return false }
+	}
+	return context.AfterFunc(ctx, end)
 }
 
 func (w *Work[S, E, C]) enterLocked() (context.Context, bool) {
@@ -212,6 +233,9 @@ func (w *Work[S, E, C]) exit() {
 func (w *Work[S, E, C]) endLocked() {
 	if w.closed && w.running == 0 && !w.ended {
 		w.ended = true
+		if w.endCleanup != nil {
+			w.endCleanup()
+		}
 		close(w.done)
 	}
 }
