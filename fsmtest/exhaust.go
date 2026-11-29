@@ -246,6 +246,9 @@ func (x *explorer[S, K, E, C, F]) visit(it item[S, C]) {
 	for _, s := range it.snap.Leaves {
 		x.mark(s)
 	}
+	if len(x.x.Reach) == 0 {
+		return // the leaves are all a Report needs
+	}
 	m, err := x.def.Restore(it.ctx.Clone(), it.snap, x.opts)
 	if err != nil {
 		return

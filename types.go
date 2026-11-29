@@ -133,8 +133,8 @@ type StateSpec[State comparable, Event, Ctx, Effect any] struct {
 	ID       State
 	Parent   State
 	Type     StateType
-	Initial  State                           // Composite
-	Default  State                           // DeepHistory, ShallowHistory
+	Initial  State                                   // Composite
+	Default  State                                   // DeepHistory, ShallowHistory
 	Branches []BranchSpec[State, Event, Ctx, Effect] // Choice
 	Entry    []Action[State, Event, Ctx, Effect]
 	Exit     []Action[State, Event, Ctx, Effect]

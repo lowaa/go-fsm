@@ -500,6 +500,9 @@ These are sentinel errors, for checking with `errors.Is`. They wrap details: the
   - **It carries the context** each event leaves, since guards read it: a state reached only once the context has changed (a number dialled in full, a failure count used up) is explored too.
   - **`x.Key`** decides when two contexts count as the same configuration. Without it, the first context to reach a configuration wins. A key over unbounded data is cut off by `x.Limit`.
   - **The result lists the states visited.** `AssertExhaustive` fails for each problem `x.Allow` doesn't accept, and for each state in `x.Reach` never visited, so a test says which states it expects the exploration to cover, and a gap can't pass unnoticed.
+  - **`x.From`** adds seeds, each a snapshot and a context restored as a starting point, for states that are costly to reach by events, such as those a recorded run passed through. With no `x.NewCtx`, only the seeds are explored.
+  - **`x.Invariant`** is checked on every machine the exploration reaches, the seeds' and Start's included, and a failure is a problem wrapping `fsmtest.ErrInvariant`. It's the rule a definition must keep in every state, such as "a lease is held only while attached", checked across every path to it.
+  - **`x.Observer`** is given to every machine the exploration makes, to watch each microstep.
 - **A clone check,** `fsmtest.AssertDeepClone(t, c, opts...)`. It walks a context and its `Clone()` together, by reflection, naming the field for any failure. It fails when:
   - **the two aren't deeply equal.** A `Clone` that drops a field would otherwise pass, and the commit would save, and make live, a context missing it.
   - **they share a pointer, slice or map.** A shallow `Clone` would let an aborted microstep's actions reach the live context, and nothing else would catch it.
