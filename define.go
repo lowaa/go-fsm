@@ -51,11 +51,10 @@ type branch[State comparable, Event, Ctx, Effect any] struct {
 }
 
 type transition[State, Kind comparable, Event HasKind[Kind], Ctx, Effect any] struct {
-	spec  *TransitionSpec[State, Kind, Event, Ctx, Effect]
-	index int
-	from  int
-	to    int // -1 when none
-	name  string
+	spec *TransitionSpec[State, Kind, Event, Ctx, Effect]
+	from int
+	to   int // -1 when none
+	name string
 	// region is the innermost region holding from, from included, or -1.
 	region int
 }

@@ -66,7 +66,7 @@ func (b *builder[S, K, E, C, F]) compileTransition(i int, t *TransitionSpec[S, K
 		b.fail("%s: %s %v can't have transitions of its own", owner, fn.typ, fn.id)
 		return nil
 	}
-	return &transition[S, K, E, C, F]{spec: t, index: i, from: from, to: to, name: name, region: b.def.regionOf(from)}
+	return &transition[S, K, E, C, F]{spec: t, from: from, to: to, name: name, region: b.def.regionOf(from)}
 }
 
 // compileTarget checks the fields each transition type takes, and returns
