@@ -5,6 +5,7 @@
 ./examples/connsup 97.7
 ./examples/telephone 97.1
 ./examples/telephone/cmd/telephone 90.3
+./fsmactor 98.0
 ./fsmslog 100.0
 ./fsmtest 99.5
 total 98.2
