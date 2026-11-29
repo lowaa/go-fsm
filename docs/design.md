@@ -497,8 +497,8 @@ stateDiagram-v2
 ## Project setup
 
 - **Code:** one package, `fsm`, plus `fsmtest` for the helpers. Go 1.27, generics throughout.
-- **`test.sh`:** gofmt, `go vet`, staticcheck, and `go test -race` with fuzz seeds. It's the same command locally and in CI.
-- **CI:** a small GitHub Actions workflow running `test.sh`, with actions pinned by SHA as in slop-factory.
+- **Quality tooling** (`CONTRIBUTING.md`): `test.sh` lints (any finding fails) and runs `go test -race`, fuzz seeds included; `quality.sh` ratchets coverage; `mutation.sh` ratchets mutation scores, weekly; `scan.sh` runs govulncheck and gitleaks. The tools are pinned in their own module, `tools/`, so the library takes no dependency on them.
+- **CI:** GitHub Actions run the same scripts, plus CodeQL, with actions pinned by SHA.
 - **Releases:** semver tags. slop-bot requires a tagged version, so it doesn't need a `replace`.
 
 ## Decisions

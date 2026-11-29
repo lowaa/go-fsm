@@ -1,0 +1,36 @@
+version: 2
+# Each ecosystem gets one grouped pull request a week for patch and minor
+# updates; a major update comes as its own pull request, since each needs its
+# own migration and review. The cooldown leaves a new release two weeks to be
+# pulled if it turns out to be bad or compromised.
+updates:
+  # The workflows pin every action to a commit SHA, so nothing else moves them.
+  - package-ecosystem: github-actions
+    directories: ["/", "/.github/actions/*"]
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 14
+    groups:
+      actions:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+
+  # The library, and the pinned tools (tools/go.mod). A tool bump can report
+  # new findings, which lint.sh then fails on: fix them in the same pull
+  # request.
+  - package-ecosystem: gomod
+    directories: ["/", "/tools"]
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 14
+    groups:
+      go:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+    ignore:
+      # govulncheck v1.7.0 built against x/tools v0.53.0 fails to type-check
+      # the standard library, which fails scan.sh (tools/go.mod). Lift this
+      # with the govulncheck release that builds against it.
+      - dependency-name: "golang.org/x/tools"

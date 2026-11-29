@@ -1,0 +1,9 @@
+# Per-package statement coverage (percent), ratcheted by `ratchet coverage`.
+# A score may rise; a fall of more than 0.1 points fails.
+
+./cmd/ratchet 91.5
+./internal/coverage 100.0
+./internal/gosrc 100.0
+./internal/gremlins 96.2
+./internal/ratchet 96.9
+total 95.9
