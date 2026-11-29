@@ -49,9 +49,9 @@ func finishOnce(s *tstep) error {
 	return nil
 }
 
-func invariantProblems(r *Report[string, ev]) (out []Problem[string, ev]) {
+func stepProblems(r *Report[string, ev]) (out []Problem[string, ev]) {
 	for _, p := range r.Problems {
-		if errors.Is(p.Err, ErrInvariant) {
+		if errors.Is(p.Err, ErrStep) {
 			out = append(out, p)
 		}
 	}
@@ -77,8 +77,9 @@ func TestStepSeesEachStepsEffects(t *testing.T) {
 			})
 			assert.Equal(t, []string{"start: [hello] -> [A]", "A:a [moved] -> [B]", "B:b [finish finish] -> [B]"}, seen,
 				"each step that succeeded, once, in exploration order")
-			ps := invariantProblems(r)
+			ps := stepProblems(r)
 			require.Len(t, ps, 1)
+			assert.NotErrorIs(t, ps[0].Err, ErrInvariant, "told apart from an invariant's")
 			assert.Equal(t, []string{"B"}, ps[0].Snapshot.Leaves)
 			assert.Equal(t, ev("b"), ps[0].Event)
 			assert.Equal(t, []string{"B"}, ps[0].Reached.Leaves)
@@ -99,7 +100,7 @@ func TestStepOnStart(t *testing.T) {
 			return nil
 		},
 	})
-	ps := invariantProblems(r)
+	ps := stepProblems(r)
 	require.Len(t, ps, 1)
 	assert.Equal(t, ev("go"), ps[0].Event)
 	assert.Equal(t, []string{"A"}, ps[0].Snapshot.Leaves)
@@ -111,7 +112,7 @@ func TestStepOnStart(t *testing.T) {
 func TestOnCommitRunsOnEveryExploredStep(t *testing.T) {
 	for _, workers := range []int{1, 8} {
 		t.Run(fmt.Sprintf("%d workers", workers), func(t *testing.T) {
-			commits := map[string]int{} // unguarded: the race detector checks the calls are serialised
+			commits := map[string]int{} // TestOnCommitIsCalledOneAtATime is the one with calls to serialise
 			r := Exhaust(finishing(t), &Exploration[string, ev, *tctx, string]{
 				NewCtx: newCtx, Events: []ev{"a", "b"}, Workers: workers,
 				OnCommit: func(_ context.Context, c *fsm.Commit[string, ev, *tctx]) error {
@@ -147,6 +148,17 @@ func TestOnCommitIsCalledOneAtATime(t *testing.T) {
 	assert.Equal(t, 1+r.Events-len(r.Problems), n, "Start's, then one per event that went through")
 }
 
+// Seeds aren't steps: no event reached them, so Step isn't given them.
+func TestStepIsntGivenSeeds(t *testing.T) {
+	steps := 0
+	Exhaust(finishing(t), &Exploration[string, ev, *tctx, string]{
+		From:  []Seed[string, *tctx]{{Snapshot: &fsm.Snapshot[string]{Leaves: []string{"B"}}, Ctx: &tctx{}}},
+		Step:  func(*tstep) error { steps++; return nil },
+		Limit: 1,
+	})
+	assert.Zero(t, steps, "the seed's configuration was explored with no events")
+}
+
 // The report says how big the exploration was.
 func TestTheReportCountsConfigurationsAndEvents(t *testing.T) {
 	r := Exhaust(chain(t), &Exploration[string, ev, *tctx, string]{NewCtx: newCtx, Start: ev("start"), Events: abEvents})
@@ -155,4 +167,9 @@ func TestTheReportCountsConfigurationsAndEvents(t *testing.T) {
 	r = Exhaust(chain(t), &Exploration[string, ev, *tctx, string]{NewCtx: newCtx, Start: ev("start"), Events: abEvents, Limit: 2})
 	assert.Equal(t, 2, r.Configurations, "cut off by the limit")
 	assert.Equal(t, 4, r.Events)
+	r = Exhaust(chain(t), &Exploration[string, ev, *tctx, string]{
+		NewCtx: newCtx, Start: ev("start"), Events: abEvents,
+		EventsFor: func(*tctx) []ev { return []ev{"x"} },
+	})
+	assert.Equal(t, 9, r.Events, "EventsFor's count too")
 }

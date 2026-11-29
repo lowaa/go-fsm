@@ -2,7 +2,9 @@ package fsmtest
 
 import (
 	"context"
+	"errors"
 	"runtime"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -30,6 +32,24 @@ func TestExhaustReportIsTheSameForAnyWorkers(t *testing.T) {
 				From:      []Seed[string, *tctx]{seedAt("A", 1), seedAt("Nowhere", 0)},
 			}
 		}},
+		"steps and a refusing hook": {ring, func() *Exploration[string, ev, *tctx, string] {
+			return &Exploration[string, ev, *tctx, string]{
+				NewCtx: newCtx, Start: ev("start"), Events: ringEvents,
+				// Each decides from its own step or commit only, as the docs ask.
+				Step: func(s *Step[string, ev, *tctx, string]) error {
+					if s.To.Is("s0_2") {
+						return errors.New("no s0_2")
+					}
+					return nil
+				},
+				OnCommit: func(_ context.Context, c *fsm.Commit[string, ev, *tctx]) error {
+					if slices.Contains(c.To.Leaves, "s1_3") {
+						return errors.New("no s1_3")
+					}
+					return nil
+				},
+			}
+		}},
 		"a limit": {ring, func() *Exploration[string, ev, *tctx, string] {
 			return &Exploration[string, ev, *tctx, string]{NewCtx: newCtx, Start: ev("start"), Events: ringEvents, Limit: 7}
 		}},
@@ -40,6 +60,9 @@ func TestExhaustReportIsTheSameForAnyWorkers(t *testing.T) {
 			x.Workers = 1
 			want := Exhaust(tc.def, x)
 			require.NotEmpty(t, want.Visited)
+			if x.Step != nil {
+				require.NotEmpty(t, want.Problems, "the case has problems to put in order")
+			}
 			for _, workers := range []int{2, 3, 8, 0} {
 				for range 5 {
 					x := tc.x()

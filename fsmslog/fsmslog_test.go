@@ -117,6 +117,34 @@ func TestLogsMicrostepsAndDrops(t *testing.T) {
 // nil: the engine never asks its kind, and the log says it had none.
 type anyEvent = fsm.HasKind[kind]
 
+// A pointer event type may start a machine with a nil pointer too.
+type ptrEvent struct{ k kind }
+
+func (e *ptrEvent) Kind() kind { return e.k }
+
+func TestANilPointerStartEvent(t *testing.T) {
+	var buf bytes.Buffer
+	def, err := fsm.Define(&fsm.Spec[state, kind, *ptrEvent, *ctxData, string]{
+		Root: root,
+		States: []fsm.StateSpec[state, *ptrEvent, *ctxData, string]{
+			{ID: root, Type: fsm.Composite, Initial: idle},
+			{ID: idle, Parent: root},
+			{ID: busy, Parent: root},
+		},
+		Transitions: []fsm.TransitionSpec[state, kind, *ptrEvent, *ctxData, string]{{From: idle, On: goKind, To: busy}},
+	})
+	require.NoError(t, err)
+	m := def.New(&ctxData{}, &fsm.Options[state, *ptrEvent]{Observer: fsmslog.New[state, kind, *ptrEvent](logger(&buf))})
+	_, err = m.Start(context.Background(), nil)
+	require.NoError(t, err)
+	_, err = m.Fire(context.Background(), &ptrEvent{goKind})
+	require.NoError(t, err)
+	got := lines(t, &buf)
+	require.Len(t, got, 2)
+	assert.Equal(t, "none", got[0]["event"])
+	assert.Equal(t, "go", got[1]["event"])
+}
+
 func TestANilStartEvent(t *testing.T) {
 	var buf bytes.Buffer
 	def, err := fsm.Define(&fsm.Spec[state, kind, anyEvent, *ctxData, string]{

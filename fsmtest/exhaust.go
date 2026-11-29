@@ -28,14 +28,15 @@ import (
 // and for a seed it is a zero Event, and the Snapshot is the configuration
 // reached. Each configuration that breaks it is reported once, by the first
 // event that reaches it, not again by every event that leaves it as it is.
-// A failed Exploration.Step is a Problem whose Err wraps ErrInvariant, for
-// that event in that configuration, with the configuration it reached.
+// A failed Exploration.Step is a Problem whose Err wraps ErrStep, for that
+// event in that configuration (the configuration reached, for Start's), with
+// the configuration it reached.
 type Problem[State comparable, Event any] struct {
 	Snapshot *fsm.Snapshot[State]
 	Event    Event
 	Err      error
-	// Reached is the configuration that broke the invariant, for a failed
-	// Exploration.Invariant; nil otherwise.
+	// Reached is the configuration that broke the rule, for a failed
+	// Exploration.Invariant or Exploration.Step; nil otherwise.
 	Reached *fsm.Snapshot[State]
 }
 
@@ -55,8 +56,12 @@ type Report[State comparable, Event any] struct {
 }
 
 // ErrInvariant is wrapped by the Err of a Problem for an Exploration.Invariant
-// that failed. IsUnhandled does not accept it.
-var ErrInvariant = errors.New("fsmtest: invariant failed")
+// that failed, and ErrStep for an Exploration.Step, so an Allow func can tell
+// them apart. IsUnhandled accepts neither.
+var (
+	ErrInvariant = errors.New("fsmtest: invariant failed")
+	ErrStep      = errors.New("fsmtest: step check failed")
+)
 
 // Step is one event an exploration fired, and what came of it, for
 // Exploration.Step.
@@ -126,14 +131,18 @@ type Exploration[State comparable, Event, Ctx, Effect any] struct {
 	// Step, when set, is checked after every event that succeeded, Start's
 	// included, with the event and the effects it gave: for rules about what
 	// a step does rather than where it lands, such as "no step emits Finish
-	// twice". A failure is a Problem whose Err wraps ErrInvariant. The
+	// twice". It isn't given the seeds, which no event reached. A failure is
+	// a Problem whose Err wraps ErrStep. The
 	// Step's context is the one the exploration goes on with, so the check
 	// must not change it.
 	Step func(s *Step[State, Event, Ctx, Effect]) error
 	// OnCommit, when set, is the commit hook of every machine Exhaust makes,
 	// to run the owner's hook, such as its mapping from a commit to a stored
 	// row, on every explored step. An error refuses the commit, as it would
-	// in the owner, and is a Problem wrapping fsm.ErrCommit.
+	// in the owner, and is a Problem wrapping fsm.ErrCommit. With several
+	// workers it's called in no fixed order, so for the report to be the same
+	// whatever their number, the hook must decide from its own commit only,
+	// not from the calls before it.
 	OnCommit fsm.CommitFunc[State, Event, Ctx]
 	// Observer, when set, is given to every machine Exhaust makes, to watch
 	// each microstep. Restoring a machine runs no microsteps.
@@ -533,7 +542,7 @@ func (x *explorer[S, K, E, C, F]) enqueue(o outcome[S, C, F], from *fsm.Snapshot
 				at = n
 			}
 			x.report.Problems = append(x.report.Problems, Problem[S, E]{
-				Snapshot: at, Event: ev, Reached: n, Err: fmt.Errorf("%w: %w", ErrInvariant, err),
+				Snapshot: at, Event: ev, Reached: n, Err: fmt.Errorf("%w: %w", ErrStep, err),
 			})
 		}
 	}

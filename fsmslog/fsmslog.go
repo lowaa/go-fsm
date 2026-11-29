@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"reflect"
 
 	"github.com/lowaa/go-fsm"
 )
@@ -59,7 +60,7 @@ func New[State, Kind comparable, Event fsm.HasKind[Kind]](logger *slog.Logger, o
 var _ fsm.Observer[int, fsm.HasKind[int]] = (*Observer[int, int, fsm.HasKind[int]])(nil)
 
 // Microstep logs a committed microstep: the event's kind, the transitions
-// taken, and the leaves before and after. from is nil for the initial entry.
+// taken, and the leaves before and after. from is empty for the initial entry.
 func (o *Observer[S, K, E]) Microstep(ev E, transitions []string, from, to *fsm.Snapshot[S]) {
 	o.log(o.level, "fsm microstep", ev,
 		slog.Any("transitions", transitions),
@@ -89,12 +90,25 @@ func (o *Observer[S, K, E]) log(level slog.Level, msg string, ev E, attrs ...slo
 	o.logger.Log(context.Background(), level, msg, args...)
 }
 
-// kindOf is ev's kind, or "none" for a nil event, which Start may be given.
+// kindOf is ev's kind, or "none" for a nil event, which Start may be given:
+// a nil interface, or a nil pointer, whose Kind would panic.
 func kindOf[K comparable, E fsm.HasKind[K]](ev E) string {
-	if any(ev) == nil {
+	if isNil(ev) {
 		return "none"
 	}
 	return fmt.Sprintf("%v", ev.Kind())
+}
+
+func isNil(v any) bool {
+	if v == nil {
+		return true
+	}
+	switch r := reflect.ValueOf(v); r.Kind() {
+	case reflect.Pointer, reflect.Interface, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan:
+		return r.IsNil()
+	default:
+		return false
+	}
 }
 
 // leaves renders states with %v so the output reads the same in every
