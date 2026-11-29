@@ -23,7 +23,7 @@ type Config[State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.Cloner[Ctx]
 	Start Event
 	// Runner gets the effects that aren't replies or deferrals. With none,
 	// they are dropped.
-	Runner Runner[State, Event, Effect]
+	Runner Runner[State, Event, Ctx, Effect]
 	// Clock is for timers and retries: the real one by default.
 	Clock Clock
 	// Mailbox bounds the events queued by Post, Call and Inspect, which fail
@@ -41,9 +41,13 @@ type Config[State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.Cloner[Ctx]
 	// gave up with, so it can unwind; false posts nothing. It runs on the
 	// actor's goroutine.
 	Abandoned func(id CallID) (Event, bool)
-	// Publish runs on the actor after each event, for the owner to keep a
-	// status others read without queuing. It must not keep v or c.
-	Publish func(v fsm.View[State], c Ctx)
+	// AfterEvent runs on the actor after each event: once the Runner has had
+	// its effects and scoped work of states exited has been cancelled, and
+	// before the call's default reply, so a caller that reads what it
+	// published sees its own event. It is for the owner to publish a status
+	// others read without queuing, and to schedule its own work through w,
+	// such as a Later. It must not keep v, or keep or change c.
+	AfterEvent func(ctx context.Context, v fsm.View[State], c Ctx, w *Work[State, Event, Ctx])
 }
 
 // RetryPolicy is how a refused commit is retried.
@@ -59,7 +63,7 @@ type Actor[State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.Cloner[Ctx],
 	m       *fsm.Machine[State, Kind, Event, Ctx, Effect]
 	mailbox *mailbox[Event]
 	calls   *calls
-	work    *Work[State, Event]
+	work    *Work[State, Event, Ctx]
 
 	mu      sync.Mutex // guards started, closed and cancel
 	started bool
@@ -81,8 +85,14 @@ func New[State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.Cloner[Ctx], E
 		abandon = func(id CallID) { a.postOwn(&envelope[Event]{abandoned: id, durable: true}) }
 	}
 	a.calls = newCalls(abandon)
-	a.work = newWork[State](a.cfg.Clock, func(ev Event) { a.postOwn(own(ev)) })
+	a.work = newWork(a.cfg.Clock, func(ev Event) { a.postOwn(own(ev)) }, a.between)
 	return a
+}
+
+// between queues fn to run on the actor's goroutine, between events: a
+// Later's.
+func (a *Actor[S, K, E, C, F]) between(fn func(context.Context, fsm.View[S], C)) {
+	a.postOwn(&envelope[E]{durable: true, inspect: func(ctx context.Context) { fn(ctx, a.m, a.m.Context()) }})
 }
 
 // postOwn queues an event of the actor's own, which after Close is dropped.
@@ -133,7 +143,7 @@ func (a *Actor[S, K, E, C, F]) begin(ctx context.Context) (context.Context, erro
 func (a *Actor[S, K, E, C, F]) start(ctx context.Context) error {
 	res, err := a.m.Start(ctx, a.cfg.Start)
 	if errors.Is(err, fsm.ErrStarted) {
-		a.publish()
+		a.afterEvent(ctx)
 		return nil
 	}
 	if err != nil && len(res.Unprocessed) == 0 {
@@ -161,8 +171,7 @@ func (a *Actor[S, K, E, C, F]) handle(ctx context.Context, env *envelope[E]) {
 	case !env.begin():
 		// Withdrawn: its caller has been told, or there is none.
 	case env.inspect != nil:
-		env.inspect()
-		env.inspected <- nil
+		a.runBetween(ctx, env)
 	case env.abandoned != 0:
 		if ev, ok := a.cfg.Abandoned(env.abandoned); ok {
 			a.fire(ctx, own(ev))
@@ -177,17 +186,33 @@ func (a *Actor[S, K, E, C, F]) fire(ctx context.Context, env *envelope[E]) {
 	a.settle(ctx, env, res, err)
 }
 
+// runBetween runs an Inspect's or a Later's function. One taken as Close
+// began is dropped instead, so a Later never begins after Close.
+func (a *Actor[S, K, E, C, F]) runBetween(ctx context.Context, env *envelope[E]) {
+	if ctx.Err() != nil {
+		a.drop(env)
+		return
+	}
+	env.inspect(ctx)
+	if env.inspected != nil {
+		env.inspected <- nil
+	}
+}
+
 // settle does everything after the machine has handled env, in the design's
 // order: route the replies and deferrals, run the other effects, cancel the
-// scoped work of states that were exited, then give the call its default
-// reply, and publish.
+// scoped work of states that were exited, hold a refused commit's events,
+// run AfterEvent, then give the call its default reply. AfterEvent comes
+// before the reply, so a caller that reads what it published after its Call
+// sees its own event, and after the hold, so it sees a refused event held.
 func (a *Actor[S, K, E, C, F]) settle(ctx context.Context, env *envelope[E], res *fsm.Result[E, F], err error) {
 	a.effects(ctx, res.Effects)
 	a.work.cancelExited(a.m.Is)
-	if !a.hold(env, res, err) {
+	held := a.hold(env, res, err)
+	a.afterEvent(ctx)
+	if !held {
 		a.answer(env, err)
 	}
-	a.publish()
 }
 
 func (a *Actor[S, K, E, C, F]) effects(ctx context.Context, effects []F) {
@@ -244,9 +269,9 @@ func (a *Actor[S, K, E, C, F]) answer(env *envelope[E], err error) {
 	}
 }
 
-func (a *Actor[S, K, E, C, F]) publish() {
-	if a.cfg.Publish != nil {
-		a.cfg.Publish(a.m, a.m.Context())
+func (a *Actor[S, K, E, C, F]) afterEvent(ctx context.Context) {
+	if a.cfg.AfterEvent != nil {
+		a.cfg.AfterEvent(ctx, a.m, a.m.Context(), a.work)
 	}
 }
 
@@ -256,8 +281,8 @@ func (a *Actor[S, K, E, C, F]) publish() {
 // every goroutine the actor started until ctx is done, then returns
 // ErrCloseTimeout with how many are still running. It is safe to call more
 // than once, from any goroutine, and before Run. Called from the actor's own
-// goroutine (a Runner, Publish), it can't see the loop return, so it waits
-// for all of ctx.
+// goroutine (a Runner, AfterEvent, a Later), or from work it tracks (w.Go),
+// it can't see that goroutine return, so it waits for all of ctx.
 func (a *Actor[S, K, E, C, F]) Close(ctx context.Context) error {
 	a.shutdown()
 	select {

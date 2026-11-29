@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -110,6 +113,7 @@ var errAsk = errors.New("ask failed")
 
 type (
 	actorT = Actor[st, kind, event, *tctx, any]
+	workT  = Work[st, event, *tctx]
 	config = Config[st, kind, event, *tctx, any]
 	action = fsm.Action[st, event, *tctx, any]
 	outT   = fsm.Out[st, event, any]
@@ -205,9 +209,14 @@ type fakeStore struct {
 	refuse    map[string]int
 	// onRefuse, if set, runs as a commit is refused, on the actor.
 	onRefuse func()
+	// onCommit, if set, runs as each commit begins, on the actor.
+	onCommit func(arg string)
 }
 
 func (s *fakeStore) commit(_ context.Context, c *fsm.Commit[st, event, *tctx]) error {
+	if s.onCommit != nil {
+		s.onCommit(c.Event.arg)
+	}
 	s.mu.Lock()
 	arg := c.Event.arg
 	if s.refuse[arg] > 0 {
@@ -283,7 +292,6 @@ type fakeRunner struct {
 	mu      sync.Mutex
 	hist    []string
 	jobs    chan *job
-	ran     chan any
 	blocked chan struct{}
 	unblock chan struct{}
 	// release ends every job and block, so a failed test doesn't hang
@@ -295,14 +303,13 @@ type fakeRunner struct {
 
 func newFakeRunner() *fakeRunner {
 	return &fakeRunner{
-		jobs: make(chan *job, 64), ran: make(chan any, 1024),
+		jobs:    make(chan *job, 64),
 		blocked: make(chan struct{}, 16), unblock: make(chan struct{}), release: make(chan struct{}),
 		posted: make(chan error, 16),
 	}
 }
 
-func (r *fakeRunner) Run(ctx context.Context, f any, w *Work[st, event]) {
-	r.ran <- f
+func (r *fakeRunner) Run(ctx context.Context, f any, w *workT) {
 	switch f := f.(type) {
 	case jobFx:
 		r.start(f, w)
@@ -331,7 +338,7 @@ func (r *fakeRunner) history() []string {
 	return slices.Clone(r.hist)
 }
 
-func (r *fakeRunner) start(f jobFx, w *Work[st, event]) {
+func (r *fakeRunner) start(f jobFx, w *workT) {
 	fn := func(ctx context.Context) (event, bool) {
 		r.record("start " + f.name)
 		j := &job{
@@ -351,7 +358,7 @@ func (r *fakeRunner) start(f jobFx, w *Work[st, event]) {
 	}
 }
 
-// status is what Publish copied, for the test to read without queuing.
+// status is what AfterEvent copied, for the test to read without queuing.
 type status struct {
 	config []st
 	log    []string
@@ -378,6 +385,11 @@ type rig struct {
 
 	latestMu sync.Mutex
 	latest   status
+
+	// after, if set before run, runs at the end of AfterEvent, on the actor.
+	after func(ctx context.Context, v fsm.View[st], c *tctx, w *workT)
+	// actorG is the actor's goroutine, as AfterEvent last saw it.
+	actorG atomic.Int64
 }
 
 type option func(*rig, *config, *tctx)
@@ -407,8 +419,8 @@ func newRig(t *testing.T, opts ...option) *rig {
 	c := &tctx{}
 	cfg := &config{
 		Start: note("start"), Runner: r.runner, Clock: r.clock,
-		OnError: func(ev event, err error) { r.errs <- reported{ev: ev, err: err} },
-		Publish: r.publish,
+		OnError:    func(ev event, err error) { r.errs <- reported{ev: ev, err: err} },
+		AfterEvent: r.afterEvent,
 	}
 	for _, o := range opts {
 		o(r, cfg, c)
@@ -424,12 +436,30 @@ func newRig(t *testing.T, opts ...option) *rig {
 	return r
 }
 
-func (r *rig) publish(v fsm.View[st], c *tctx) {
+func (r *rig) afterEvent(ctx context.Context, v fsm.View[st], c *tctx, w *workT) {
+	r.actorG.Store(goroutineID())
 	s := status{config: v.Configuration(), log: slices.Clone(c.log)}
 	r.latestMu.Lock()
 	r.latest = s
 	r.latestMu.Unlock()
+	if r.after != nil {
+		r.after(ctx, v, c, w)
+	}
 	r.published <- s
+}
+
+// goroutineID is the calling goroutine's number, from its stack trace's
+// first line, "goroutine N [running]:". Go doesn't expose it otherwise: only
+// a test asking "is this the actor's goroutine?" needs it.
+func goroutineID() int64 {
+	buf := make([]byte, 64)
+	buf = buf[:runtime.Stack(buf, false)]
+	fields := strings.Fields(string(buf))
+	id, err := strconv.ParseInt(fields[1], 10, 64)
+	if err != nil {
+		panic(err)
+	}
+	return id
 }
 
 func (r *rig) status() status {

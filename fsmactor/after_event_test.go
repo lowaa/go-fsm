@@ -8,9 +8,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Publish runs after every event the actor handles, those that failed
+// AfterEvent runs after every event the actor handles, those that failed
 // included, so the status is never behind the machine.
-func TestPublishAfterEveryEvent(t *testing.T) {
+func TestAfterEventAfterEveryEvent(t *testing.T) {
 	r := newRig(t).run()
 	r.post(note("a"))
 	assert.Equal(t, []string{"a"}, r.next().log)

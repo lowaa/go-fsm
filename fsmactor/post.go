@@ -87,7 +87,7 @@ func (q *queuedCall[E]) wait(ctx context.Context) (any, error) {
 }
 
 // Inspect runs fn on the actor's goroutine, between events: for tests and
-// rare queries, as Publish is for status. It queues like an event, so it
+// rare queries, as AfterEvent is for status. It queues like an event, so it
 // waits behind events held for a retry. fn must not keep or change c. ctx
 // withdraws it as it does a Call.
 func (a *Actor[S, K, E, C, F]) Inspect(ctx context.Context, fn func(v fsm.View[S], c C)) error {
@@ -100,7 +100,7 @@ func (a *Actor[S, K, E, C, F]) Inspect(ctx context.Context, fn func(v fsm.View[S
 
 func (a *Actor[S, K, E, C, F]) sendInspect(ctx context.Context, fn func(v fsm.View[S], c C)) (*envelope[E], error) {
 	env := &envelope[E]{ctx: ctx, inspected: make(chan error, 1)}
-	env.inspect = func() { fn(a.m, a.m.Context()) }
+	env.inspect = func(context.Context) { fn(a.m, a.m.Context()) }
 	if err := a.mailbox.put(env, true); err != nil {
 		return nil, err
 	}

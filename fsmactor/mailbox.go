@@ -15,8 +15,9 @@ const (
 	withdrawn
 )
 
-// envelope is one thing in the mailbox: an event, an Inspect, or the actor's
-// own note that a deferred call was abandoned.
+// envelope is one thing in the mailbox: an event, something to run between
+// events (an Inspect, a Later), or the actor's own note that a deferred call
+// was abandoned.
 type envelope[E any] struct {
 	ev E
 	// ctx is the poster's, for withdrawal. The actor's own envelopes have
@@ -24,8 +25,9 @@ type envelope[E any] struct {
 	ctx     context.Context
 	durable bool
 	call    CallID
-	// inspect and inspected are an Inspect's function and its answer.
-	inspect   func()
+	// inspect runs on the actor between events, for an Inspect or a Later.
+	// inspected is an Inspect's answer; a Later has none.
+	inspect   func(ctx context.Context)
 	inspected chan error
 	// abandoned names the deferred call whose caller gave up, for the actor
 	// to make the Config.Abandoned event on its own goroutine.
@@ -38,8 +40,8 @@ type envelope[E any] struct {
 func own[E any](ev E) *envelope[E] { return &envelope[E]{ev: ev, durable: true} }
 
 // begin claims the envelope for the actor, and reports false when it was
-// withdrawn: by its caller, or now, as its poster's ctx is done. A held
-// envelope has begun already, and begins again when it's retried.
+// withdrawn: by its caller, or now, as its poster's ctx is done. The actor's
+// own envelopes, the held ones among them, are durable, so they always begin.
 func (e *envelope[E]) begin() bool {
 	if !e.durable && e.ctx.Err() != nil {
 		e.state.CompareAndSwap(queued, withdrawn)

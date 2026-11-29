@@ -21,6 +21,7 @@ It exists because slop-bot's agent actor (WP3 d1) hand-rolled all of this, and s
 - **Callers that give up reach the machine.** A deferred call whose caller stops waiting is reported to the machine as an event, so it can unwind: an attach abandoned half way releases its lease.
 - **Timers are tracked work too,** on the actor's clock, and stop at `Close`.
 - **Status without queuing.** After each event the actor can publish the owner's status, so reading it never waits behind a busy mailbox.
+- **The owner's own work, in order.** After each event the owner can schedule work of its own, such as a rewrite after a backoff when a "carry on, save later" commit hook failed a write. It runs later on the actor's goroutine, between events, so it is ordered with the commit hook's writes, and it never reaches the machine.
 - **A clean Close.** After `Close`, `Post` and `Call` report the actor as closed. Events still queued are answered as dropped, never left waiting. `Close` waits within the caller's bound, and `Done` says when every goroutine the actor started has really returned, so shared resources such as the store are closed only after it.
 - **Order survives a refused commit.** Optionally, when the commit hook refuses a move, the refused events and everything that arrives after them are held, and retried in order after a wait.
 - **Deterministic tests:** an injected clock, and no sleeps.
@@ -42,7 +43,7 @@ func New[State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.Cloner[Ctx], E
 type Config[State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.Cloner[Ctx], Effect any] struct {
     Machine  *fsm.Machine[State, Kind, Event, Ctx, Effect] // New'd or Restored, with its hooks set; Run starts it if it hasn't
     Start    Event                           // the event Start is given, when Run starts it
-    Runner   Runner[State, Event, Effect]
+    Runner   Runner[State, Event, Ctx, Effect]
     Clock    Clock                       // for timers and retries; the real one by default
     Mailbox  int                         // 0: unbounded (the default); else Post fails with ErrMailboxFull when full
     Retry    *RetryPolicy                // nil: a refused commit is its call's reply, or OnError's for a Post
@@ -50,9 +51,12 @@ type Config[State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.Cloner[Ctx]
     // Abandoned makes the event the machine is told a deferred call's caller
     // gave up with, so it can unwind; false posts nothing.
     Abandoned func(id CallID) (Event, bool)
-    // Publish runs on the actor after each event, for the owner to keep a
-    // status others read without queuing. It must not keep v or c.
-    Publish func(v fsm.View[State], c Ctx)
+    // AfterEvent runs on the actor after each event, once the Runner has had
+    // the effects and scoped work has been cancelled, and before the call's
+    // default reply: to publish a status others read without queuing, and
+    // to schedule the owner's own work through w. It must not keep v, or
+    // keep or change c.
+    AfterEvent func(ctx context.Context, v fsm.View[State], c Ctx, w *Work[State, Event, Ctx])
 }
 
 // Run is the actor's loop. It returns when ctx is done or Close is called.
@@ -69,7 +73,7 @@ func (a *Actor[...]) Call(ctx context.Context, make func(id CallID) Event, opts 
 func Durable() PostOption
 
 // Inspect runs fn on the actor's goroutine, between events: for tests and
-// rare queries (Publish is for status). fn must not keep or change c.
+// rare queries (AfterEvent is for status). fn must not keep or change c.
 func (a *Actor[...]) Inspect(ctx context.Context, fn func(v fsm.View[State], c Ctx)) error
 
 // Close stops the actor: no more events, queued ones and open calls answered
@@ -85,29 +89,36 @@ func (a *Actor[...]) Done() <-chan struct{}
 // Runner gets each effect, in order, on the actor's goroutine. ctx is the
 // actor's, cancelled at Close, for a quick effect that does I/O. It may Post,
 // but must not Call or Inspect: they would wait for its own goroutine.
-type Runner[State comparable, Event, Effect any] interface {
-    Run(ctx context.Context, f Effect, w *Work[State, Event])
+type Runner[State comparable, Event, Ctx, Effect any] interface {
+    Run(ctx context.Context, f Effect, w *Work[State, Event, Ctx])
 }
 
 // Work is how a Runner starts slow work: fn runs on a goroutine the actor
 // tracks, and the event it returns (if ok) is posted back to the actor.
-type Work[State comparable, Event any] struct{ /* unexported */ }
+type Work[State comparable, Event, Ctx any] struct{ /* unexported */ }
 
-func (w *Work[State, Event]) Go(fn func(ctx context.Context) (ev Event, ok bool))
+func (w *Work[State, Event, Ctx]) Go(fn func(ctx context.Context) (ev Event, ok bool))
 // GoScoped is Go, with ctx cancelled as soon as scope is no longer active
 // after a microstep: work for a state stops when the state is left.
-func (w *Work[State, Event]) GoScoped(scope State, fn func(ctx context.Context) (ev Event, ok bool))
+func (w *Work[State, Event, Ctx]) GoScoped(scope State, fn func(ctx context.Context) (ev Event, ok bool))
 
 // AfterScope runs fn, tracked like Go, once every piece of work GoScoped
 // started for scope has returned: cleanup that must not race that work,
 // such as removing a worktree a cancelled `git worktree add` may still be
 // making. With none running, it starts at once.
-func (w *Work[State, Event]) AfterScope(scope State, fn func(ctx context.Context) (ev Event, ok bool))
+func (w *Work[State, Event, Ctx]) AfterScope(scope State, fn func(ctx context.Context) (ev Event, ok bool))
 
 // After posts ev after d on the actor's clock. The timer is tracked and
 // stopped at Close. Pair it with fsm.Generations, so a timer that fires
 // after the machine has moved on is recognised as stale.
-func (w *Work[State, Event]) After(d time.Duration, ev Event)
+func (w *Work[State, Event, Ctx]) After(d time.Duration, ev Event)
+
+// Later runs fn after d on the actor's clock, on the actor's goroutine
+// between events: the owner's own work, which never reaches the machine. It
+// isn't an event: no Fire, no replies, no AfterEvent. fn gets the current
+// view and context, read-only, and w to schedule more. The timer is tracked
+// and stopped at Close, and fn never runs after Close.
+func (w *Work[State, Event, Ctx]) Later(d time.Duration, fn func(ctx context.Context, v fsm.View[State], c Ctx, w *Work[State, Event, Ctx]))
 
 // Reply answers a call. An effect value implementing Replier is routed to the
 // call it names and isn't given to the Runner.
@@ -131,7 +142,9 @@ Type parameters have descriptive names in declarations, as godoc shows them, and
 3. Route the reply and deferral effects.
 4. Hand the other effects to the `Runner`, in order.
 5. Cancel scoped work whose state was exited.
-6. Settle the call's default reply.
+6. Hold the events of a refused commit, with `Retry` set.
+7. Run `AfterEvent`.
+8. Settle the call's default reply.
 
 The `Runner` runs on the actor's goroutine, so effects are handled in the order the machine produced them, and quick ones (stopping a timer, queuing a message) need no goroutine. Slow ones go through `w.Go`.
 
@@ -164,7 +177,11 @@ The `Runner` runs on the actor's goroutine, so effects are handled in the order 
 
 ### Status
 
-`Config.Publish` runs on the actor after each event, with the view and the context, for the owner to copy what others read into an atomically readable status. Reading it then never waits behind a busy mailbox: slop-bot's `agents list` reads every agent. `Inspect` queues like an event, for tests and rare queries.
+`Config.AfterEvent` runs on the actor after each event, with the view and the context, for the owner to copy what others read into an atomically readable status. Reading it then never waits behind a busy mailbox: slop-bot's `agents list` reads every agent. It runs before the call's default reply, so a caller that reads the status after its `Call` sees its own event. `Inspect` queues like an event, for tests and rare queries.
+
+### The owner's own work
+
+`AfterEvent` also gets the `Work`, so the owner can schedule its own work after an event. `w.Later(d, fn)` is a timer on the actor's clock whose `fn` runs on the actor's goroutine, between events, rather than on a goroutine of its own, and posts nothing to the machine. Example: slop-bot's "carry on, save later" commit hook fails a write, returns nil and marks the record dirty; `AfterEvent` sees it dirty and arms a `Later`, which rewrites it and, if that fails too, arms another with a longer backoff. Running on the actor keeps the rewrite ordered with the commit hook's own writes, with no lock between them, and keeps it out of the definition. `Later` and `Inspect` share one mechanism: something run on the actor between events.
 
 ### The mailbox
 
@@ -194,16 +211,26 @@ A call among the held events is answered only when it finally runs. With `Retry`
 - **Abandoned deferred calls** posting their event. `ErrWithdrawn` against `ErrAbandoned`.
 - **Timers** from `After`: firing on the fake clock, and stopped at `Close`.
 - **`Done`** closing only after the last straggler returns, after a `Close` that timed out.
-- **`Publish`** called after every event, and readable while the actor is busy.
+- **`AfterEvent`** called after every event, before the default reply, with a usable `Work`; its status readable while the actor is busy.
+- **`Later`** running on the fake clock, on the actor's goroutine, in order with events, never after `Close`; one re-arming itself, as a backoff, stopped at `Close`.
 - **Refused commits:** events held and retried in order, including a retry that's refused again.
 - **`go test -race -count=200`** on the package, and a goroutine-leak check after `Close` in every test.
 - **connsup is rewritten on fsmactor,** as its first user. Its own tests are the end-to-end check.
 
 ## Filled in while building
 
-The design above was silent on these, or, in one place, couldn't be built as written. The simplest behaviour consistent with it was chosen in each case.
+The design above was silent on these, or, in two places, couldn't be built as written. The simplest behaviour consistent with it was chosen in each case.
 
 **A departure: scoped work is checked after each event, not each microstep.** The actor can't see microsteps: the commit hook and the observer are the owner's, set before the machine reaches the actor, and the machine has no way to read them back. So `GoScoped` work is cancelled when its scope isn't active after the event's whole `Fire`. A scope exited and entered again within one `Fire`, by a `Reenter` or a chain of raised events, counts as still active, and its work runs on. The machine's stale-outcome guards (`fsm.Generations`) still drop the outcome. Work that a re-entry must stop is ended by an effect, or scoped to a state that isn't re-entered.
+
+**A departure: `Work` and `Runner` take `Ctx`.** `Later`'s `fn` gets the context, so `Work` needs `Ctx` among its type parameters: `Work[State, Event, Ctx]`. A `Runner` is given a `*Work`, so it takes `Ctx` too: `Runner[State, Event, Ctx, Effect]`.
+
+**`AfterEvent`'s place.** It runs after the `Runner` has had the event's effects and scoped work of exited states has been cancelled, as `Publish` did, so it sees work the event started and stopped. It also runs after a refused commit's events are held, so it sees them held. And it runs before the call's default reply, so a caller that reads what it published after its `Call` returns sees its own event. An explicit `Replier` is still answered earlier, in step 3, before the `Runner` runs. A caller answered that way may read the status before `AfterEvent` has updated it.
+
+**`Later`**
+- **It queues like an event,** at the back of the mailbox when it falls due, so it runs after the event in hand and before events posted after it fell due. It waits behind events held for a retry, as `Inspect` does. It isn't refused for room in a bounded mailbox, being the actor's own.
+- **`fn`'s `ctx` is the actor's.** It is cancelled at `Close`.
+- **It never begins after `Close`.** `Close` stops its timer. A call that lost the race to `Stop` posts nothing. One already queued is dropped with the mailbox, and one taken as `Close` cancels the actor's context is dropped instead of run. One running when `Close` is called finishes, as the event in hand does.
 
 **Calls and replies**
 - **The routing is two passes** over the result's effects: every `Replier` and `Deferrer` first, then the rest to the `Runner`. A value that is both is a `Replier`. A `Deferrer` naming an unknown or answered call is ignored. A reply in the same `Fire` as its deferral answers the call.
@@ -232,24 +259,24 @@ The design above was silent on these, or, in one place, couldn't be built as wri
 - **`Clock`** is `AfterFunc(d, f) Timer`, with `Timer` an interface with `Stop() bool`, as `time.AfterFunc` returns. `AfterFunc` must not call `f` before it returns.
 
 **Starting, running and closing**
-- **`Run` starts the machine** with `Config.Start`, unless `Start` returns `ErrStarted` (a `Restore`d machine). The result is handled like an event's, and `Publish` runs after it.
+- **`Run` starts the machine** with `Config.Start`, unless `Start` returns `ErrStarted` (a `Restore`d machine). The result is handled like an event's, and `AfterEvent` runs after it.
   - If the initial commit is refused, nothing has started: `Run` returns the error, and closes the actor. `Retry` doesn't apply, as a retry would `Fire` the start event rather than `Start`.
   - If the machine started but a raised event failed, the error is `OnError`'s, as for a `Post`, or held under `Retry`.
 - **`Run` returns nil after `Close`, and `ctx.Err()` when its `ctx` is done.** Either way the actor is closed. A second `Run` returns an error, and a `Run` after `Close` returns nil at once.
 - **Close and the event in hand.** `Close` answers the queued events and the deferred calls at once. The event the actor is handling finishes, and its call gets its normal reply. A deferral it makes after `Close` is answered `ErrDropped` at once, as no reply can come.
 - **`ErrCloseTimeout` wraps the `ctx` error** too, and counts the loop among what's still running.
-- **`Close` from the actor's own goroutine** (a `Runner`, `Publish`, the commit hook) can't see the loop return, so it waits for all of its `ctx`.
+- **`Close` from the actor's own goroutine** (a `Runner`, `AfterEvent`, a `Later`, the commit hook), or from work it tracks (`w.Go` and the rest), can't see that goroutine return, so it waits for all of its `ctx`, and returns `ErrCloseTimeout`. Give it a `ctx` that ends, or call it from elsewhere.
 - **`Done` is never closed before `Close` or the end of `Run`.** After a `Close` before `Run`, it's closed at once.
 
-**Publish** runs after every event the machine handled, a failed one included. It doesn't run for a withdrawn event, an `Inspect`, or an `Abandoned` that posted nothing.
+**`AfterEvent`** runs after every event the machine handled, a failed one included. It doesn't run for a withdrawn event, an `Inspect`, a `Later`, or an `Abandoned` that posted nothing.
 
-**Testing.** The package's tests (`fsmactor/*_test.go`) cover the list in Testing above, except the connsup rewrite, which comes next. Every test ends with a leak check: `Close`, then `Done`, no goroutine the actor tracks, no armed timer and no scoped work left.
+**Testing.** The package's tests (`fsmactor/*_test.go`) cover the list in Testing above, except the connsup rewrite, which comes next. Every test ends with a leak check: `Close`, then `Done`, no goroutine the actor tracks, no armed timer and no scoped work left. It counts what the actor tracks, not the runtime's goroutines, so a goroutine the actor started without counting would pass it. Every goroutine the package starts is in `work.go`, and each is counted.
 
 ## Decisions from review
 
 slop-bot's review (2026-11-29) answered the open questions:
 
-1. **`Inspect` exposes the context,** with the rule that `fn` must not keep or change it. `Publish` is the hot path for status, so `Inspect` is for tests and rare queries.
+1. **`Inspect` exposes the context,** with the rule that `fn` must not keep or change it. `Publish` (now `AfterEvent`) is the hot path for status, so `Inspect` is for tests and rare queries.
 2. **The mailbox is unbounded by default.** With a bound set, `Post` fails fast with `ErrMailboxFull`, and nothing is ever dropped.
 3. **A refused `Post` with no `Retry`** is reported through `OnError`.
 4. **A call's default reply value is `nil`.** A value comes from an explicit `Replier`.
@@ -262,3 +289,5 @@ The review also added these, all now in the design:
 - tracked timers through `w.After`
 - a context for `Runner.Run`
 - `Publish`
+
+From slop-bot's adoption draft, 2026-11-29: after an event, the owner had nowhere to schedule its own work. Publish got no `Work`, the commit hook can't emit, and `w.After` posts to the machine, so a "carry on, save later" rewrite after a backoff would have had to be modelled in the definition. So `Config.Publish` became `Config.AfterEvent`, which also gets the `Work`, and `w.Later` was added: an owner-side timer whose function runs on the actor's goroutine between events, and posts nothing to the machine.

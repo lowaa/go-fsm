@@ -5,22 +5,28 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/lowaa/go-fsm"
 )
 
 // Runner gets each effect, in order, on the actor's goroutine. ctx is the
 // actor's, cancelled at Close, for a quick effect that does I/O. Slow work
 // goes through w, so the actor tracks it. Run may Post to the actor, but
 // must not Call or Inspect it, which would wait for the goroutine Run is on.
-type Runner[State comparable, Event, Effect any] interface {
-	Run(ctx context.Context, f Effect, w *Work[State, Event])
+type Runner[State comparable, Event, Ctx, Effect any] interface {
+	Run(ctx context.Context, f Effect, w *Work[State, Event, Ctx])
 }
 
-// Work is how a Runner starts slow work. Every goroutine it starts is
-// tracked: Close cancels it, and Done waits for it. After Close it starts
-// nothing. It is safe for concurrent use.
-type Work[State comparable, Event any] struct {
+// Work is how a Runner, AfterEvent or a Later starts work: slow work on
+// goroutines, timers that post to the machine, and the owner's own work on
+// the actor's goroutine. Everything it starts is tracked: Close cancels and
+// stops it, and Done waits for it. After Close it starts nothing. It is safe
+// for concurrent use.
+type Work[State comparable, Event, Ctx any] struct {
 	post  func(Event)
 	clock Clock
+	// between queues fn to run on the actor's goroutine, between events.
+	between func(fn func(ctx context.Context, v fsm.View[State], c Ctx))
 
 	mu sync.Mutex
 	// ctx is the actor's, set when Run begins: nothing starts before.
@@ -41,16 +47,16 @@ type scopedJob struct {
 	done   chan struct{}
 }
 
-func newWork[State comparable, Event any](clock Clock, post func(Event)) *Work[State, Event] {
-	return &Work[State, Event]{
-		post: post, clock: clock, done: make(chan struct{}),
+func newWork[State comparable, Event, Ctx any](clock Clock, post func(Event), between func(func(context.Context, fsm.View[State], Ctx))) *Work[State, Event, Ctx] {
+	return &Work[State, Event, Ctx]{
+		post: post, clock: clock, between: between, done: make(chan struct{}),
 		scopes: map[State][]*scopedJob{}, timers: map[uint64]Timer{},
 	}
 }
 
 // Go runs fn on a goroutine the actor tracks, under the actor's context. The
 // event it returns, if ok, is posted to the actor, and dropped after Close.
-func (w *Work[S, E]) Go(fn func(ctx context.Context) (ev E, ok bool)) {
+func (w *Work[S, E, C]) Go(fn func(ctx context.Context) (ev E, ok bool)) {
 	w.mu.Lock()
 	ctx, ok := w.enterLocked()
 	w.mu.Unlock()
@@ -63,7 +69,7 @@ func (w *Work[S, E]) Go(fn func(ctx context.Context) (ev E, ok bool)) {
 // after an event: work for a state stops when the state is left. The actor
 // checks after each event's Fire, so a scope exited and entered again within
 // one Fire's chain of microsteps counts as still active.
-func (w *Work[S, E]) GoScoped(scope S, fn func(ctx context.Context) (ev E, ok bool)) {
+func (w *Work[S, E, C]) GoScoped(scope S, fn func(ctx context.Context) (ev E, ok bool)) {
 	w.mu.Lock()
 	ctx, ok := w.enterLocked()
 	if !ok {
@@ -88,7 +94,7 @@ func (w *Work[S, E]) GoScoped(scope S, fn func(ctx context.Context) (ev E, ok bo
 // running, it starts at once. Once registered, fn runs even if the actor is
 // closed while it waits, as the cleanup it does is still owed; its ctx is
 // then done, and its event dropped.
-func (w *Work[S, E]) AfterScope(scope S, fn func(ctx context.Context) (ev E, ok bool)) {
+func (w *Work[S, E, C]) AfterScope(scope S, fn func(ctx context.Context) (ev E, ok bool)) {
 	w.mu.Lock()
 	ctx, ok := w.enterLocked()
 	var wait []chan struct{}
@@ -112,12 +118,27 @@ func (w *Work[S, E]) AfterScope(scope S, fn func(ctx context.Context) (ev E, ok 
 // After posts ev after d on the actor's clock. The timer is tracked and
 // stopped at Close. Pair it with fsm.Generations, so a timer that fires
 // after the machine has moved on is recognised as stale.
-func (w *Work[S, E]) After(d time.Duration, ev E) {
+func (w *Work[S, E, C]) After(d time.Duration, ev E) {
 	w.later(d, func() { w.post(ev) })
 }
 
+// Later runs fn after d on the actor's clock: owner-side work, such as
+// rewriting a record a commit hook couldn't save, after a backoff. fn runs on
+// the actor's goroutine, between events, so it is ordered with the commit
+// hook's writes and needs no lock. Nothing is posted to the machine: it isn't
+// an event, so there is no Fire, no reply and no AfterEvent. It gets the
+// current view and context, which it must not keep or change, and w, to
+// schedule more, such as a longer backoff. The timer is tracked and stopped at
+// Close, and fn never begins after Close. It queues like an event, so it waits
+// behind events held for a retry.
+func (w *Work[S, E, C]) Later(d time.Duration, fn func(ctx context.Context, v fsm.View[S], c C, w *Work[S, E, C])) {
+	w.later(d, func() {
+		w.between(func(ctx context.Context, v fsm.View[S], c C) { fn(ctx, v, c, w) })
+	})
+}
+
 // later calls f after d, as a tracked timer.
-func (w *Work[S, E]) later(d time.Duration, f func()) {
+func (w *Work[S, E, C]) later(d time.Duration, f func()) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.closed {
@@ -137,7 +158,7 @@ func (w *Work[S, E]) later(d time.Duration, f func()) {
 // fire counts a timer's call as running, unless Close came first. A Stop can
 // lose the race against the call, so stopping a timer alone doesn't mean its
 // call is over: Done waits for the calls that began.
-func (w *Work[S, E]) fire(key uint64) bool {
+func (w *Work[S, E, C]) fire(key uint64) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	delete(w.timers, key)
@@ -145,27 +166,28 @@ func (w *Work[S, E]) fire(key uint64) bool {
 	return ok
 }
 
-func (w *Work[S, E]) run(ctx context.Context, fn func(context.Context) (E, bool), after func()) {
+func (w *Work[S, E, C]) run(ctx context.Context, fn func(context.Context) (E, bool), after func()) {
 	defer w.exit()
-	if after != nil {
-		// The outcome is posted before the job counts as returned, so an
-		// AfterScope's event always follows the work's.
-		defer after()
-	}
-	if ev, ok := fn(ctx); ok {
+	ev, ok := fn(ctx)
+	// The outcome is posted before the job counts as returned, so an
+	// AfterScope's event always follows the work's.
+	if ok {
 		w.post(ev)
+	}
+	if after != nil {
+		after()
 	}
 }
 
 // start gives the work the actor's context, and counts the loop as running.
-func (w *Work[S, E]) start(ctx context.Context) {
+func (w *Work[S, E, C]) start(ctx context.Context) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.ctx = ctx
 	w.running++
 }
 
-func (w *Work[S, E]) enterLocked() (context.Context, bool) {
+func (w *Work[S, E, C]) enterLocked() (context.Context, bool) {
 	if w.closed || w.ctx == nil {
 		return nil, false
 	}
@@ -173,21 +195,21 @@ func (w *Work[S, E]) enterLocked() (context.Context, bool) {
 	return w.ctx, true
 }
 
-func (w *Work[S, E]) exit() {
+func (w *Work[S, E, C]) exit() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.running--
 	w.endLocked()
 }
 
-func (w *Work[S, E]) endLocked() {
+func (w *Work[S, E, C]) endLocked() {
 	if w.closed && w.running == 0 && !w.ended {
 		w.ended = true
 		close(w.done)
 	}
 }
 
-func (w *Work[S, E]) unscope(scope S, job *scopedJob) {
+func (w *Work[S, E, C]) unscope(scope S, job *scopedJob) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	jobs := slices.DeleteFunc(w.scopes[scope], func(j *scopedJob) bool { return j == job })
@@ -199,7 +221,7 @@ func (w *Work[S, E]) unscope(scope S, job *scopedJob) {
 }
 
 // cancelExited cancels the scoped work of every scope that isn't active.
-func (w *Work[S, E]) cancelExited(active func(S) bool) {
+func (w *Work[S, E, C]) cancelExited(active func(S) bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for scope, jobs := range w.scopes {
@@ -214,7 +236,7 @@ func (w *Work[S, E]) cancelExited(active func(S) bool) {
 
 // close starts nothing more, and stops the timers. The caller has cancelled
 // the actor's context, so the work ends if it honours it.
-func (w *Work[S, E]) close() {
+func (w *Work[S, E, C]) close() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.closed = true
@@ -225,7 +247,7 @@ func (w *Work[S, E]) close() {
 	w.endLocked()
 }
 
-func (w *Work[S, E]) count() int {
+func (w *Work[S, E, C]) count() int {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.running

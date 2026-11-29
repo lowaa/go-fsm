@@ -207,3 +207,18 @@ func TestInspectWithdrawnAndAbandoned(t *testing.T) {
 	close(release)
 	r.sync()
 }
+
+// A deferral the event in hand makes after Close can never be answered, so
+// it is answered ErrDropped at once.
+func TestDeferralAfterClose(t *testing.T) {
+	r := newRig(t).run()
+	r.store.onCommit = func(arg string) {
+		if arg == "close" {
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			assert.ErrorIs(t, r.a.Close(ctx), ErrCloseTimeout, "Close from the actor can't wait for it")
+		}
+	}
+	_, err := r.a.Call(context.Background(), callOf(kBegin, "close"))
+	require.ErrorIs(t, err, ErrDropped)
+}
