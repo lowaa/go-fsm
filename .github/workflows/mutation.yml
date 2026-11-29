@@ -1,15 +1,13 @@
 name: mutation
 
-# Mutation testing is slow (a package's tests run once per mutant), so it runs
-# weekly or by hand, never on a pull request: a score that falls is a signal
-# to strengthen the tests, found while the change is still recent.
+# Slow, so weekly or by hand, never on a pull request.
 on:
   schedule:
     - cron: "43 4 * * 1"
   workflow_dispatch:
     inputs:
       packages:
-        description: Package directories (comma separated, e.g. ./fsm) instead of mutation_baseline/packages.txt
+        description: Package directories (comma separated) instead of mutation_baseline/packages.txt
         required: false
 
 permissions:
@@ -17,25 +15,6 @@ permissions:
 
 jobs:
   mutation:
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    env:
-      # Passed through the environment, not interpolated into the script.
-      PACKAGES: ${{ inputs.packages }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup
-      # A check, so a score that fell past the tolerance fails the run; the
-      # report is kept either way.
-      - run: ./mutation.sh ${PACKAGES:+--packages="${PACKAGES}"}
-        env:
-          MUTATION_REPORT_DIR: ${{ runner.temp }}/mutation-reports
-      - if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: mutation-report
-          path: ${{ runner.temp }}/mutation-reports
-          if-no-files-found: warn
-          retention-days: 90
+    uses: lowaa/go-quality/.github/workflows/reusable-mutation.yml@416d0b62350db4250b565e142d35ceab66e746ad # v0.1.1
+    with:
+      packages: ${{ inputs.packages }}

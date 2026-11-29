@@ -1,9 +1,7 @@
 name: ci
 
-# Each job is a thin wrapper around one of the repo's scripts, so a run here
-# and a local run are the same command. Pull requests from forks run with a
-# read-only token and no secrets: nothing below needs either, and the scan
-# job skips its upload for them.
+# The jobs are go-quality's (reusable-go.yml): lint and tests, the coverage
+# ratchet, and the security scans, each running this repo's own scripts.
 on:
   pull_request:
   push:
@@ -18,77 +16,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Lint, then both modules' tests.
-  test:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - id: setup
-        uses: ./.github/actions/setup
-      - run: ./test.sh
-      # Only main saves the caches, so a pull request can't plant an entry
-      # that later runs restore.
-      - if: github.event_name == 'push' && steps.setup.outputs.go-cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cache/go-build
-            ~/go/pkg/mod
-          key: ${{ steps.setup.outputs.go-cache-key }}
-      - if: github.event_name == 'push' && steps.setup.outputs.tools-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/go-fsm
-          key: ${{ steps.setup.outputs.tools-key }}
-
-  # The coverage ratchet, on its own runner: it runs the tests again.
-  quality:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup
-      - run: ./quality.sh
-
-  # govulncheck and gitleaks, uploaded to code scanning. Report-only: a
-  # finding shows as an alert, it doesn't fail the run.
-  scan:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+  go:
+    uses: lowaa/go-quality/.github/workflows/reusable-go.yml@416d0b62350db4250b565e142d35ceab66e746ad # v0.1.1
     permissions:
       contents: read
       security-events: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          # gitleaks reads every commit since SCAN_BASE_REF.
-          fetch-depth: 0
-      - uses: ./.github/actions/setup
-      - run: ./scan.sh
-        env:
-          SCAN_REPORT_DIR: ${{ runner.temp }}/security-reports
-          # A pull request's base, or the commit a push to main moved from,
-          # so every commit pushed is scanned.
-          SCAN_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}
-      # One upload per run, as code scanning needs a category for each.
-      - if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
-        with:
-          sarif_file: ${{ runner.temp }}/security-reports/govulncheck-go-fsm.sarif
-          category: govulncheck-go-fsm
-      - if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
-        with:
-          sarif_file: ${{ runner.temp }}/security-reports/govulncheck-tools.sarif
-          category: govulncheck-tools
-      - if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
-        with:
-          sarif_file: ${{ runner.temp }}/security-reports/gitleaks.sarif
-          category: gitleaks

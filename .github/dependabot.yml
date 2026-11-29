@@ -1,36 +1,53 @@
 version: 2
-# Each ecosystem gets one grouped pull request a week for patch and minor
-# updates; a major update comes as its own pull request, since each needs its
-# own migration and review. The cooldown leaves a new release two weeks to be
-# pulled if it turns out to be bad or compromised.
+# One grouped pull request a week for patch and minor updates; a major update
+# comes on its own, since each needs its own migration and review. The
+# cooldown leaves a new release two weeks to be pulled if it turns out to be
+# bad or compromised.
 updates:
-  # The workflows pin every action to a commit SHA, so nothing else moves them.
+  # The actions and go-quality's reusable workflows, all pinned by SHA.
+  # go-quality is our own release, tested before it's tagged, so it skips the
+  # cooldown and gets its own pull request: its workflows and its scripts
+  # (the tools/ pin below) share an interface, so they should move together.
   - package-ecosystem: github-actions
-    directories: ["/", "/.github/actions/*"]
+    directories: ["/"]
     schedule:
       interval: weekly
     cooldown:
       default-days: 14
+      exclude: ["lowaa/go-quality*"]
     groups:
+      go-quality:
+        patterns: ["lowaa/go-quality*"]
       actions:
         patterns: ["*"]
         update-types: ["minor", "patch"]
 
-  # The library, and the pinned tools (tools/go.mod). A tool bump can report
-  # new findings, which lint.sh then fails on: fix them in the same pull
-  # request.
+  # The library's own dependencies. The other lowaa libraries are our own
+  # releases, so they skip the cooldown and come in their own group.
   - package-ecosystem: gomod
-    directories: ["/", "/tools"]
+    directories: ["/"]
     schedule:
       interval: weekly
     cooldown:
       default-days: 14
+      exclude: ["github.com/lowaa/*"]
     groups:
+      lowaa:
+        patterns: ["github.com/lowaa/*"]
       go:
         patterns: ["*"]
         update-types: ["minor", "patch"]
-    ignore:
-      # govulncheck v1.7.0 built against x/tools v0.53.0 fails to type-check
-      # the standard library, which fails scan.sh (tools/go.mod). Lift this
-      # with the govulncheck release that builds against it.
-      - dependency-name: "golang.org/x/tools"
+
+  # Only the go-quality pin: the tools' versions come from it, as the set
+  # go-quality tested. A bump can report new findings: fix them in that pull
+  # request. The reusable workflows' SHA comes in a separate pull request
+  # (above) the same week; merge the two together. No cooldown, as above.
+  - package-ecosystem: gomod
+    directories: ["/tools"]
+    schedule:
+      interval: weekly
+    allow:
+      # The tool directive leaves it "// indirect" in tools/go.mod, which
+      # Dependabot skips unless told to include every dependency type.
+      - dependency-name: "github.com/lowaa/go-quality"
+        dependency-type: "all"
