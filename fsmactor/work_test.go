@@ -2,6 +2,7 @@ package fsmactor
 
 import (
 	"context"
+	"runtime"
 	"testing"
 	"time"
 
@@ -59,15 +60,18 @@ func TestAfterScopeWaitsForTheScopesWork(t *testing.T) {
 	r.next()
 	recv(t, work.ctx.Done(), "cancel on exit")
 	r.sync()
+	// Correct code can't start the cleanup here, whatever the scheduling. A
+	// broken one would, on a goroutine of its own: yielding gives it the
+	// chance before the work is let go, so the negative run fails reliably.
+	// It is no wait for time, and the test never depends on it to pass.
+	for range 100 {
+		runtime.Gosched()
+	}
 	none(t, r.runner.jobs, "cleanup while the work runs")
 
 	work.succeed(note("late add"))
 	cleanup := r.nextJob("remove")
-	select {
-	case <-work.returned:
-	default:
-		t.Fatal("cleanup started before the work returned")
-	}
+	assert.Equal(t, []string{"start stubborn add", "return stubborn add", "start remove"}, r.runner.history())
 	// The work's outcome is posted before the cleanup can start.
 	assert.Equal(t, []string{"late add"}, r.next().log)
 	cleanup.succeed(note("removed"))

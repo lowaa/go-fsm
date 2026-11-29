@@ -1,6 +1,6 @@
 # fsmactor design
 
-**Status:** agreed, 2026-11-29: revised after slop-bot's review, then approved by the user. Being built.
+**Status:** agreed, 2026-11-29: revised after slop-bot's review, then approved by the user. Built, in `fsmactor/`. Where this design was silent, the choices made in building it are in [Filled in while building](#filled-in-while-building). `examples/connsup` isn't rewritten on it yet.
 
 `fsmactor` is an optional package that runs a `fsm.Machine` as an actor. The machine stays pure: it decides and returns effects. The actor owns everything around it:
 - the goroutine and the mailbox
@@ -83,7 +83,8 @@ func (a *Actor[...]) Close(ctx context.Context) error
 func (a *Actor[...]) Done() <-chan struct{}
 
 // Runner gets each effect, in order, on the actor's goroutine. ctx is the
-// actor's, cancelled at Close, for a quick effect that does I/O.
+// actor's, cancelled at Close, for a quick effect that does I/O. It may Post,
+// but must not Call or Inspect: they would wait for its own goroutine.
 type Runner[State comparable, Event, Effect any] interface {
     Run(ctx context.Context, f Effect, w *Work[State, Event])
 }
@@ -197,6 +198,52 @@ A call among the held events is answered only when it finally runs. With `Retry`
 - **Refused commits:** events held and retried in order, including a retry that's refused again.
 - **`go test -race -count=200`** on the package, and a goroutine-leak check after `Close` in every test.
 - **connsup is rewritten on fsmactor,** as its first user. Its own tests are the end-to-end check.
+
+## Filled in while building
+
+The design above was silent on these, or, in one place, couldn't be built as written. The simplest behaviour consistent with it was chosen in each case.
+
+**A departure: scoped work is checked after each event, not each microstep.** The actor can't see microsteps: the commit hook and the observer are the owner's, set before the machine reaches the actor, and the machine has no way to read them back. So `GoScoped` work is cancelled when its scope isn't active after the event's whole `Fire`. A scope exited and entered again within one `Fire`, by a `Reenter` or a chain of raised events, counts as still active, and its work runs on. The machine's stale-outcome guards (`fsm.Generations`) still drop the outcome. Work that a re-entry must stop is ended by an effect, or scoped to a state that isn't re-entered.
+
+**Calls and replies**
+- **The routing is two passes** over the result's effects: every `Replier` and `Deferrer` first, then the rest to the `Runner`. A value that is both is a `Replier`. A `Deferrer` naming an unknown or answered call is ignored. A reply in the same `Fire` as its deferral answers the call.
+- **A durable call whose caller gives up while it's still queued** gets `ErrAbandoned`, not `ErrWithdrawn`: it will run. If it later defers, the actor posts its `Abandoned` event then.
+- **`ErrWithdrawn` and `ErrAbandoned` wrap `ctx.Err()`,** so `errors.Is(err, context.DeadlineExceeded)` works too.
+- **A withdrawn `Post`** is skipped silently. Its poster chose to give up, so it isn't `OnError`'s.
+- **`Config.Abandoned` runs on the actor's goroutine.** The caller giving up queues a note, and the actor makes the event when it takes the note. So no owner code runs on a caller's goroutine.
+- **`Inspect` is withdrawn and abandoned as a `Call` is,** and `Close` answers a queued one `ErrDropped`.
+
+**Errors and `OnError`**
+- **`OnError` gets every error no caller is waiting for:** a `Post`'s, and those of the actor's own events: work outcomes, timers, `Abandoned` events. It runs only on the actor's goroutine, so `Close` doesn't give it the `Post`s it drops.
+- **The refused commit part way through a chain.** `Fire` returns `ErrCommit` with the refused event and those queued behind it in `Unprocessed`, and the microsteps before it stand. The call goes with the first held event, the refused one. Its reply is that event's error when the retry finally runs it. Each held event is retried as a `Fire` of its own.
+- **`Retry` has one field, `After`.** Zero retries at once, still through the clock.
+
+**The mailbox**
+- **The bound applies to the owner only:** `Post`, `Call` and `Inspect`. The actor's own events are never refused for room: refusing a work outcome would leave the machine waiting for an outcome that never comes. They're bounded anyway, by the work in flight.
+- **The bound counts everything queued:** held events, `Inspect`s, and withdrawn events the actor hasn't skipped yet.
+- **The hold is the mailbox's.** The refused events go back at its front, and it stops handing out events until the retry timer releases it. So `Inspect` waits behind held events too, and `Close` drops them with the rest.
+
+**Work and timers**
+- **`AfterScope` waits for the work `GoScoped` started for its scope before the call,** not for later work: the cleanup of one visit to a state doesn't wait for the next. Its `fn` runs under the actor's context, not the scope's.
+- **The work's outcome is posted before it counts as returned,** so the cleanup's event always follows the work's.
+- **Cleanup that is owed still runs.** An `AfterScope` registered before `Close` runs once the work returns, with its context done, and `Done` waits for it. Its event is dropped.
+- **After `Close`, `Work` starts nothing:** `Go`, `GoScoped`, `AfterScope` and `After` do nothing.
+- **A timer whose `Stop` lost the race** against its call posts nothing after `Close`, and `Done` waits for a call that had begun.
+- **`Clock`** is `AfterFunc(d, f) Timer`, with `Timer` an interface with `Stop() bool`, as `time.AfterFunc` returns. `AfterFunc` must not call `f` before it returns.
+
+**Starting, running and closing**
+- **`Run` starts the machine** with `Config.Start`, unless `Start` returns `ErrStarted` (a `Restore`d machine). The result is handled like an event's, and `Publish` runs after it.
+  - If the initial commit is refused, nothing has started: `Run` returns the error, and closes the actor. `Retry` doesn't apply, as a retry would `Fire` the start event rather than `Start`.
+  - If the machine started but a raised event failed, the error is `OnError`'s, as for a `Post`, or held under `Retry`.
+- **`Run` returns nil after `Close`, and `ctx.Err()` when its `ctx` is done.** Either way the actor is closed. A second `Run` returns an error, and a `Run` after `Close` returns nil at once.
+- **Close and the event in hand.** `Close` answers the queued events and the deferred calls at once. The event the actor is handling finishes, and its call gets its normal reply. A deferral it makes after `Close` is answered `ErrDropped` at once, as no reply can come.
+- **`ErrCloseTimeout` wraps the `ctx` error** too, and counts the loop among what's still running.
+- **`Close` from the actor's own goroutine** (a `Runner`, `Publish`, the commit hook) can't see the loop return, so it waits for all of its `ctx`.
+- **`Done` is never closed before `Close` or the end of `Run`.** After a `Close` before `Run`, it's closed at once.
+
+**Publish** runs after every event the machine handled, a failed one included. It doesn't run for a withdrawn event, an `Inspect`, or an `Abandoned` that posted nothing.
+
+**Testing.** The package's tests (`fsmactor/*_test.go`) cover the list in Testing above, except the connsup rewrite, which comes next. Every test ends with a leak check: `Close`, then `Done`, no goroutine the actor tracks, no armed timer and no scoped work left.
 
 ## Decisions from review
 

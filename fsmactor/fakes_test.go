@@ -243,6 +243,7 @@ func (s *fakeStore) log() []string {
 // test, and ends when the test finishes it or, unless stubborn, when its
 // context is done.
 type job struct {
+	runner   *fakeRunner
 	name     string
 	ctx      context.Context
 	finish   chan outcome
@@ -260,6 +261,7 @@ func (j *job) end()             { j.finish <- outcome{} }
 
 func (j *job) run(ctx context.Context) (event, bool) {
 	defer close(j.returned)
+	defer j.runner.record("return " + j.name)
 	done := ctx.Done()
 	if j.stubborn {
 		done = nil
@@ -269,16 +271,24 @@ func (j *job) run(ctx context.Context) (event, bool) {
 		return o.ev, o.ok
 	case <-done:
 		return event{}, false
+	case <-j.runner.release:
+		return event{}, false
 	}
 }
 
 // fakeRunner does the effects the actor hands it. Jobs whose name starts with
 // "stubborn" ignore their context until the test finishes them.
 type fakeRunner struct {
+	// history is when each job started and returned, as it happened.
+	mu      sync.Mutex
+	hist    []string
 	jobs    chan *job
 	ran     chan any
 	blocked chan struct{}
 	unblock chan struct{}
+	// release ends every job and block, so a failed test doesn't hang
+	// waiting for them.
+	release chan struct{}
 	actor   *actorT
 	posted  chan error
 }
@@ -286,7 +296,7 @@ type fakeRunner struct {
 func newFakeRunner() *fakeRunner {
 	return &fakeRunner{
 		jobs: make(chan *job, 64), ran: make(chan any, 1024),
-		blocked: make(chan struct{}, 16), unblock: make(chan struct{}),
+		blocked: make(chan struct{}, 16), unblock: make(chan struct{}), release: make(chan struct{}),
 		posted: make(chan error, 16),
 	}
 }
@@ -302,14 +312,30 @@ func (r *fakeRunner) Run(ctx context.Context, f any, w *Work[st, event]) {
 		r.posted <- r.actor.Post(ctx, f.ev)
 	case blockFx:
 		r.blocked <- struct{}{}
-		<-r.unblock
+		select {
+		case <-r.unblock:
+		case <-r.release:
+		}
 	}
+}
+
+func (r *fakeRunner) record(s string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.hist = append(r.hist, s)
+}
+
+func (r *fakeRunner) history() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.hist)
 }
 
 func (r *fakeRunner) start(f jobFx, w *Work[st, event]) {
 	fn := func(ctx context.Context) (event, bool) {
+		r.record("start " + f.name)
 		j := &job{
-			name: f.name, ctx: ctx, finish: make(chan outcome, 1), returned: make(chan struct{}),
+			runner: r, name: f.name, ctx: ctx, finish: make(chan outcome, 1), returned: make(chan struct{}),
 			stubborn: strings.HasPrefix(f.name, "stubborn"),
 		}
 		r.jobs <- j
@@ -424,6 +450,9 @@ func (r *rig) run() *rig {
 // checkClean is the leak check every test ends with: Close, then nothing the
 // actor started is still running or armed.
 func (r *rig) checkClean() {
+	if r.t.Failed() {
+		close(r.runner.release)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), failAfter)
 	defer cancel()
 	assert.NoError(r.t, r.a.Close(ctx), "close")

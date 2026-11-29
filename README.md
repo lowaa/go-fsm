@@ -37,4 +37,5 @@ The runnable `Example` in `example_test.go` is a complete small machine, and it 
 - `examples/connsup`: a connection supervisor, with external timers, retries with backoff, and dials and pings that can fail.
 - `fsmtest`: `AssertDeepClone` for a context's `Clone`, and `Exhaust`, which fires every event in every reachable configuration.
 - `fsmslog`: an `Observer` that logs each microstep, and each dropped event, to a `*slog.Logger`.
+- `fsmactor`: runs a machine as an actor: a mailbox, `Post` and `Call` with replies that can come from a later microstep, durable events, tracked and scoped work for effects, timers, an in-order retry after a refused commit, and a bounded `Close`. Its design is `docs/fsmactor.md`.
 - `CONTRIBUTING.md`: how to build, test and lint it.
