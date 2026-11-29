@@ -45,12 +45,18 @@ func (e *entry[S, K, E, C, F]) descend(s int) {
 	case Composite:
 		e.descend(n.initial)
 	case Parallel:
-		for _, c := range n.children {
-			if !e.any(c) {
-				e.descend(c)
-			}
-		}
+		e.enterRegions(s)
 	case Leaf, Choice, DeepHistory, ShallowHistory:
+	}
+}
+
+// enterRegions enters, by default, each region of parallel state p that
+// nothing is entering yet: a parallel state is all its regions at once.
+func (e *entry[S, K, E, C, F]) enterRegions(p int) {
+	for _, c := range e.def.states[p].children {
+		if !e.any(c) {
+			e.descend(c)
+		}
 	}
 }
 
@@ -59,13 +65,8 @@ func (e *entry[S, K, E, C, F]) descend(s int) {
 func (e *entry[S, K, E, C, F]) ascend(s, anc int) {
 	for a := e.def.states[s].parent; a >= 0 && a != anc; a = e.def.states[a].parent {
 		e.add(a)
-		if e.def.states[a].typ != Parallel {
-			continue
-		}
-		for _, c := range e.def.states[a].children {
-			if !e.any(c) {
-				e.descend(c)
-			}
+		if e.def.states[a].typ == Parallel {
+			e.enterRegions(a)
 		}
 	}
 }

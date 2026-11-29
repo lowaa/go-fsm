@@ -31,11 +31,7 @@ func (d *Definition[S, K, E, C, F]) Complete(snap *Snapshot[S]) (*Snapshot[S], e
 				e.descend(n.initial)
 			}
 		case Parallel:
-			for _, c := range n.children {
-				if !e.any(c) {
-					e.descend(c)
-				}
-			}
+			e.enterRegions(i)
 		case Leaf, Choice, DeepHistory, ShallowHistory:
 		}
 	}
