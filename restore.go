@@ -10,6 +10,9 @@ import (
 // impossible snapshot: it rejects it, with ErrInvalidSnapshot.
 func (d *Definition[S, K, E, C, F]) Restore(c C, snap *Snapshot[S], opts *Options[S, E]) (*Machine[S, K, E, C, F], error) {
 	m := d.New(c, opts)
+	if snap == nil {
+		return nil, fmt.Errorf("%w: no snapshot", ErrInvalidSnapshot)
+	}
 	active, err := d.configuration(snap.Leaves, d.root)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidSnapshot, err)
@@ -74,11 +77,18 @@ func (d *Definition[S, K, E, C, F]) checkActive(active []bool, top int) error {
 
 func (d *Definition[S, K, E, C, F]) restoreRecords(history map[S][]S) (map[int][]int, error) {
 	records := map[int][]int{}
-	for pid, ids := range history {
+	parents := make([]int, 0, len(history))
+	for pid := range history {
 		p, ok := d.index[pid]
 		if !ok {
 			return nil, fmt.Errorf("history for %v, which isn't a state", pid)
 		}
+		parents = append(parents, p)
+	}
+	// In document order, so a snapshot with several bad records always
+	// reports the same one.
+	for _, p := range d.byOrder(parents) {
+		pid, ids := d.states[p].id, history[d.states[p].id]
 		pn := d.states[p]
 		if pn.deepH < 0 && pn.shallowH < 0 {
 			return nil, fmt.Errorf("history for %v, which has no history state", pid)

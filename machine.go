@@ -60,7 +60,9 @@ func (m *Machine[S, K, E, C, F]) Start(ctx context.Context, ev E) (*Result[E, F]
 		return res, err
 	}
 	m.started = true
-	return res, m.drain(ctx, res)
+	// Everything queued now was raised, so all of it counts towards the
+	// limit, as Fire's raised events do.
+	return res, m.drain(ctx, res, 1)
 }
 
 // Fire handles ev and every event its actions raise, to completion. The
@@ -79,7 +81,7 @@ func (m *Machine[S, K, E, C, F]) Fire(ctx context.Context, ev E) (*Result[E, F],
 	m.inFire = true
 	defer m.leave()
 	m.queue = append(m.queue, ev)
-	return res, m.drain(ctx, res)
+	return res, m.drain(ctx, res, 0)
 }
 
 // leave runs on every way out of Start or Fire, a panic included, so a
@@ -90,9 +92,10 @@ func (m *Machine[S, K, E, C, F]) leave() {
 }
 
 // drain handles the queue, each event a microstep, until it's empty or one
-// fails. The first event doesn't count towards the chain limit.
-func (m *Machine[S, K, E, C, F]) drain(ctx context.Context, res *Result[E, F]) error {
-	for n := 0; len(m.queue) > 0; n++ {
+// fails. n counts the raised events handled so far, starting at 0 when the
+// first event in the queue is the one fired, which doesn't count.
+func (m *Machine[S, K, E, C, F]) drain(ctx context.Context, res *Result[E, F], n int) error {
+	for ; len(m.queue) > 0; n++ {
 		ev := m.queue[0]
 		if n > m.max {
 			res.Unprocessed = append(res.Unprocessed, m.queue...)
@@ -124,9 +127,10 @@ func (m *Machine[S, K, E, C, F]) Context() C {
 }
 
 // Can reports whether ev would be handled, guards included, without handling
-// it.
+// it. Called during Fire, it answers for the configuration from before the
+// microstep running, like the machine's other methods.
 func (m *Machine[S, K, E, C, F]) Can(ev E) bool {
-	if !m.started || m.inFire {
+	if !m.started {
 		return false
 	}
 	sel, err := m.selectTransitions(ev)

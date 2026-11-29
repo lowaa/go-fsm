@@ -186,7 +186,7 @@ func (b *builder[S, K, E, C, F]) checkRoute(t *transition[S, K, E, C, F], target
 	if lca := d.lca(t.from, target); d.states[lca].typ == Parallel && lca != t.from && lca != target {
 		b.fail("%s: %v and %v are in different regions of %v", t.name, d.states[t.from].id, tn.id, d.states[lca].id)
 	}
-	if b.isRegion(target) && d.inside(t.from, target) {
+	if b.isRegion(target) && d.within(t.from, target) {
 		b.fail("%s: a transition into region %v from inside it would reset the other regions", t.name, tn.id)
 	}
 	if t.spec.Type == Reenter && !d.within(target, t.from) {

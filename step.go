@@ -54,11 +54,15 @@ func (m *Machine[S, K, E, C, F]) microstep(ctx context.Context, ev E, res *Resul
 func (m *Machine[S, K, E, C, F]) selectTransitions(ev E) ([]int, error) {
 	view := m.view(m.active)
 	seen := map[int]bool{}
-	var out []int
+	var leaves, out []int
 	for i, on := range m.active {
-		if !on || m.def.states[i].typ != Leaf {
-			continue
+		if on && m.def.states[i].typ == Leaf {
+			leaves = append(leaves, i)
 		}
+	}
+	// In leaf order, as SCXML orders by atomic state: a transition reached
+	// from several leaves takes the place of the first.
+	for _, i := range m.def.byOrder(leaves) {
 		ti, err := m.candidate(i, ev, view)
 		if err != nil {
 			return nil, err
@@ -68,27 +72,7 @@ func (m *Machine[S, K, E, C, F]) selectTransitions(ev E) ([]int, error) {
 			out = append(out, ti)
 		}
 	}
-	return m.sortByLeafOrder(out), nil
-}
-
-// sortByLeafOrder keeps candidates in document order of their sources, so
-// region order decides the order transitions run in.
-func (m *Machine[S, K, E, C, F]) sortByLeafOrder(ts []int) []int {
-	srcs := make([]int, len(ts))
-	bySrc := map[int][]int{}
-	for i, ti := range ts {
-		srcs[i] = m.def.trans[ti].from
-		bySrc[srcs[i]] = append(bySrc[srcs[i]], ti)
-	}
-	var out []int
-	done := map[int]bool{}
-	for _, s := range m.def.byOrder(srcs) {
-		if !done[s] {
-			done[s] = true
-			out = append(out, bySrc[s]...)
-		}
-	}
-	return out
+	return out, nil
 }
 
 // candidate walks up from leaf to the first state whose transitions for the
@@ -136,19 +120,15 @@ func (m *Machine[S, K, E, C, F]) pick(s int, idx []int, ev E, view View[S]) (int
 // chosen.
 func (m *Machine[S, K, E, C, F]) plan(ev E, sel []int) (*step[S, K, E, C, F], error) {
 	view := m.view(m.active)
-	var kept []*planned[S, K, E, C, F]
+	var all []*planned[S, K, E, C, F]
 	for _, ti := range sel {
-		t := m.def.trans[ti]
-		if t.spec.Type == Ignore {
-			continue
-		}
-		var err error
-		if kept, err = m.keep(kept, m.planOne(t, ev, view)); err != nil {
-			return nil, err
+		if t := m.def.trans[ti]; t.spec.Type != Ignore {
+			all = append(all, m.planOne(t, ev, view))
 		}
 	}
-	if len(kept) == 0 {
-		return nil, nil
+	kept, err := m.resolveConflicts(all)
+	if err != nil || len(kept) == 0 {
+		return nil, err
 	}
 	return m.build(ev, kept), nil
 }
@@ -203,31 +183,35 @@ func (m *Machine[S, K, E, C, F]) domain(t *transition[S, K, E, C, F], target int
 	return a
 }
 
-// keep adds p to the transitions kept so far. Two whose exit sets overlap
-// conflict: the one whose source is inside the other's wins, and otherwise
-// it's an error.
-func (m *Machine[S, K, E, C, F]) keep(kept []*planned[S, K, E, C, F], p *planned[S, K, E, C, F]) ([]*planned[S, K, E, C, F], error) {
-	var beaten []int
-	for i, k := range kept {
-		if !overlap(k.exits, p.exits) {
-			continue
-		}
-		switch {
-		case m.def.inside(p.t.from, k.t.from):
-			beaten = append(beaten, i)
-		case m.def.inside(k.t.from, p.t.from):
-			return kept, nil
-		default:
-			return nil, fmt.Errorf("%w: %s and %s exit the same states", ErrConflict, k.t.name, p.t.name)
+// resolveConflicts settles transitions whose exit sets overlap, in two
+// passes so the result doesn't depend on the order they're in. First, a
+// transition loses to an overlapping one whose source is inside its own:
+// the inner state wins. Then any two survivors that still overlap are
+// unrelated, which is a modelling mistake.
+func (m *Machine[S, K, E, C, F]) resolveConflicts(all []*planned[S, K, E, C, F]) ([]*planned[S, K, E, C, F], error) {
+	var kept []*planned[S, K, E, C, F]
+	for _, p := range all {
+		if !m.beaten(p, all) {
+			kept = append(kept, p)
 		}
 	}
-	out := kept[:0:0]
-	for i, k := range kept {
-		if !containsInt(beaten, i) {
-			out = append(out, k)
+	for i, p := range kept {
+		for _, q := range kept[i+1:] {
+			if overlap(p.exits, q.exits) {
+				return nil, fmt.Errorf("%w: %s and %s exit the same states", ErrConflict, p.t.name, q.t.name)
+			}
 		}
 	}
-	return append(out, p), nil
+	return kept, nil
+}
+
+func (m *Machine[S, K, E, C, F]) beaten(p *planned[S, K, E, C, F], all []*planned[S, K, E, C, F]) bool {
+	for _, q := range all {
+		if q != p && overlap(p.exits, q.exits) && m.def.inside(q.t.from, p.t.from) {
+			return true
+		}
+	}
+	return false
 }
 
 func overlap(a, b []int) bool {

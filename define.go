@@ -93,6 +93,9 @@ func (b *builder[S, K, E, C, F]) build() {
 		return // the tree is broken: later checks would only add noise
 	}
 	b.orderStates()
+	if len(b.errs) > 0 {
+		return // a cycle of parents: walking up the tree wouldn't end
+	}
 	b.compileStates()
 	b.compileTransitions()
 	if len(b.errs) > 0 {

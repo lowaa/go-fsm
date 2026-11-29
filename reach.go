@@ -6,12 +6,16 @@ package fsm
 type reach[S, K comparable, E HasKind[K], C Cloner[C], F any] struct {
 	def    *Definition[S, K, E, C, F]
 	marked []bool
-	work   []int
-	from   map[int][]int // a state's transitions, by source
+	// descended is marked and default-entered too. A state marked only as
+	// an ancestor on the way to a target hasn't had its default entry
+	// followed, and a later default entry of it must still follow it.
+	descended []bool
+	work      []int
+	from      map[int][]int // a state's transitions, by source
 }
 
 func newReach[S, K comparable, E HasKind[K], C Cloner[C], F any](def *Definition[S, K, E, C, F]) *reach[S, K, E, C, F] {
-	r := &reach[S, K, E, C, F]{def: def, marked: make([]bool, len(def.states)), from: map[int][]int{}}
+	r := &reach[S, K, E, C, F]{def: def, marked: make([]bool, len(def.states)), descended: make([]bool, len(def.states)), from: map[int][]int{}}
 	for i, t := range def.trans {
 		r.from[t.from] = append(r.from[t.from], i)
 	}
@@ -43,9 +47,10 @@ func (r *reach[S, K, E, C, F]) markOnly(s int) {
 // also restore anything once active below its parent, which is reachable
 // already, so only its default entry is new.
 func (r *reach[S, K, E, C, F]) down(s int) {
-	if r.marked[s] {
+	if r.descended[s] {
 		return
 	}
+	r.descended[s] = true
 	r.markOnly(s)
 	n := r.def.states[s]
 	switch n.typ {
