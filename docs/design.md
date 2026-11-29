@@ -1,6 +1,6 @@
 # go-fsm design
 
-**Status:** agreed, 2026-11-29. Every question is answered (see Decisions). The API prototype is in `prototypes/`; no library code yet.
+**Status:** agreed and implemented, 2026-11-29. Every question is answered (see Decisions). The engine is package `fsm` at the module root; `examples/` has two worked examples.
 **Module:** `github.com/lowaa/go-fsm`
 **First user:** slop-bot's agents, after WP3 of the slop-bot tech-debt plan. Its inventory (`~/workspace/docs/go-fsm-agent-inventory.md`) supplies the requirements this design is checked against.
 
@@ -52,7 +52,7 @@ These are left out to keep v1 small. Where the design leaves room for one, that'
 
 ## API sketch
 
-The API is illustrative; names are open to review. The prototypes in `prototypes/` compile against it.
+The sketch shows the API's shape; the package's own doc comments are the reference.
 
 A definition is data: a `Spec` of states and transitions, written as struct literals. Each row stands alone, so a search for an event kind or a state finds every row that involves it, with its source and target, and a row is added or changed without regard to where it sits. People see the hierarchy in the diagram `Mermaid()` draws, and in the text listing `Describe()` prints (see Introspection). A nested builder could be added later, as a front end that produces the same `Spec`.
 
@@ -548,7 +548,7 @@ These were open questions in the first draft. The user's answers, 2026-11-29:
 7. **Five type parameters,** hidden behind aliases at the call site.
 8. **Durable effects are left for later** (see Non-goals).
 
-From the API prototypes (`prototypes/`), 2026-11-29:
+From the API prototypes, since replaced by the engine, 2026-11-29:
 
 9. **A definition is data,** a `Spec` of struct literals, not a fluent or nested builder. Each row stands alone, which suits searching and editing, by people and agents alike, and suits large machines. The hierarchy is read from `Mermaid()` and `Describe()`. A nested builder may be added later as a front end that produces a `Spec`.
 10. **A choice's branches are tried in order,** first match wins. Ordinary transitions keep exclusive guards.
