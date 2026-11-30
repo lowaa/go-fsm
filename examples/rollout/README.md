@@ -56,7 +56,7 @@ Everything outside the process (`Cluster`, `Metrics`, `AuditStore`, `Clock`) is 
 
 ## Restarting
 
-A row saves its states by name, not by number, so a version that adds states still reads it. `Config.From` takes the row to restart from, such as the store's last. A row that says it is version 1, written before the Approval region existed, has no leaf in it, nor in its history records. The controller completes it with `Definition.Complete`, which fills in the leaves, and completes each history record as a configuration of its own first, as `Complete` keeps the records as given. A current row is restored as it is: `Restore` is strict, and a current row missing a region is an error, not something to fill in quietly. A row with no version, or a version later than this one writes, is an error too: the controller can't know what it is missing.
+A row saves its states by name, not by number, so a version that adds states still reads it. `Config.From` takes the row to restart from, such as the store's last. A row that says it is version 1, written before the Approval region existed, has no leaf in it, nor in its history records. The controller completes it with `Definition.Complete`, which fills in the missing region's default in the leaves and in each deep history record. A current row is restored as it is: `Restore` is strict, and a current row missing a region is an error, not something to fill in quietly. A row with no version, or a version later than this one writes, is an error too: the controller can't know what it is missing.
 
 ## The machine
 
@@ -181,5 +181,5 @@ return ctl.Promote(ctx)
   - a pause mid-shift, whose cancelled shift's late answer is stale;
   - a rollback that waits for the create or shift it cancelled, in a `testing/synctest` bubble, so the check that no rollback call comes early doesn't depend on timing; and a `Close` bounded by its `ctx`;
   - a sample that comes too late.
-- `audit_test.go` completes an older row's history records.
+- `audit_test.go` restores an older row, history records included.
 - `cmd/rollout` has a golden test of its output for the scripted good and bad deploys (`testdata/golden`, written by `go test ./examples/rollout/cmd/rollout -run TestGolden -update`).

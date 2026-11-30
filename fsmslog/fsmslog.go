@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
+	"strings"
 
 	"github.com/lowaa/go-fsm"
 )
@@ -61,7 +62,8 @@ var _ fsm.Observer[int, fsm.HasKind[int]] = (*Observer[int, int, fsm.HasKind[int
 
 // Microstep logs a committed microstep: the event's kind, the transitions
 // taken, the leaves before and after, and the notes, if any. From is empty
-// for the initial entry.
+// for the initial entry. A transition through a choice is logged with the
+// branches it took, as "name [branch, branch]".
 func (o *Observer[S, K, E]) Microstep(m *fsm.Microstep[S, E]) {
 	if !o.logger.Enabled(context.Background(), o.level) {
 		return
@@ -69,6 +71,9 @@ func (o *Observer[S, K, E]) Microstep(m *fsm.Microstep[S, E]) {
 	names := make([]string, len(m.Taken))
 	for i, tk := range m.Taken {
 		names[i] = tk.Name
+		if len(tk.Branches) > 0 {
+			names[i] += " [" + strings.Join(tk.Branches, ", ") + "]"
+		}
 	}
 	attrs := []slog.Attr{
 		slog.Any("transitions", names),

@@ -233,3 +233,143 @@ func TestFallbacks(t *testing.T) {
 		})
 	}
 }
+
+// histNested is nested with a deep history on Root and on R1, which holds a
+// parallel state, and a shallow one on R2.
+func histNested() *tspec {
+	s := nested()
+	s.States = append(s.States,
+		tstate{ID: "RootH", Parent: "Root", Type: DeepHistory},
+		tstate{ID: "R1H", Parent: "R1", Type: DeepHistory},
+		tstate{ID: "R2H", Parent: "R2", Type: ShallowHistory},
+	)
+	s.Transitions = append(s.Transitions,
+		ttrans{From: "Root", On: "restart", Type: Reenter, To: "RootH"},
+		ttrans{From: "Out", On: "r1", To: "R1H"},
+		ttrans{From: "Out", On: "r2", To: "R2H"},
+	)
+	return s
+}
+
+// A record saved before a region was added lacks a leaf in it. Complete
+// fills it in as it fills the leaves, so the old snapshot restores.
+func TestCompleteFillsDeepRecords(t *testing.T) {
+	def := define(t, histNested())
+	tests := map[string]struct {
+		parent string
+		rec    []string
+		want   []string
+	}{
+		"a nested region":        {"R1", []string{"q1b"}, []string{"q1b", "q2a"}},
+		"a region of the parent": {"Root", []string{"m2"}, []string{"a1", "m2"}},
+		"two levels":             {"Root", []string{"q2b"}, []string{"q1a", "q2b", "m1"}},
+		"already whole":          {"R1", []string{"q1a", "q2b"}, []string{"q1a", "q2b"}},
+		"outside the parallel":   {"Root", []string{"Out"}, []string{"Out"}},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			in := &Snapshot[string]{Leaves: []string{"Out"}, History: map[string][]string{tt.parent: tt.rec}}
+			got, err := def.Complete(in)
+			require.NoError(t, err)
+			assert.Equal(t, map[string][]string{tt.parent: tt.want}, got.History)
+			assert.Equal(t, tt.rec, in.History[tt.parent], "the given record is left alone")
+			_, err = def.Restore(&tctx{}, got, nil)
+			require.NoError(t, err, "the result passes Restore")
+			assert.Equal(t, historyLanding(def, tt.parent, tt.rec), got.History[tt.parent],
+				"what entering through the history state would enter")
+		})
+	}
+}
+
+// historyLanding is the leaves inside parent that the engine enters through
+// its deep history state with rec as the record.
+func historyLanding(def *tdef, parent string, rec []string) []string {
+	p := def.index[parent]
+	var ids []int
+	for _, id := range rec {
+		ids = append(ids, def.index[id])
+	}
+	e := newEntry(def, map[int][]int{p: ids})
+	e.history(def.states[def.states[p].deepH])
+	var out []string
+	for _, i := range e.order() {
+		if def.states[i].typ == Leaf && def.inside(i, p) {
+			out = append(out, def.states[i].id)
+		}
+	}
+	return out
+}
+
+func TestCompleteSortsADeepRecord(t *testing.T) {
+	def := define(t, histNested())
+	got, err := def.Complete(&Snapshot[string]{Leaves: []string{"Out"}, History: map[string][]string{"Root": {"m2", "q2b", "q1a"}}})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"q1a", "q2b", "m2"}, got.History["Root"], "in document order, as Restore keeps it")
+}
+
+// A parent with both kinds keeps the deep record, which is filled.
+func TestCompleteFillsTheRecordOfAParentWithBoth(t *testing.T) {
+	s := histNested()
+	s.States = append(s.States, tstate{ID: "R1S", Parent: "R1", Type: ShallowHistory})
+	s.Transitions = append(s.Transitions, ttrans{From: "Out", On: "r1s", To: "R1S"})
+	def := define(t, s)
+	got, err := def.Complete(&Snapshot[string]{Leaves: []string{"Out"}, History: map[string][]string{"R1": {"q1b"}}})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"q1b", "q2a"}, got.History["R1"])
+	m, err := def.Restore(&tctx{}, got, nil)
+	require.NoError(t, err)
+	fire(t, m, "r1s")
+	assert.Equal(t, []string{"q1a", "q2a", "m1"}, m.Configuration(), "the shallow one enters the recorded child, Q, by default")
+}
+
+// Filling a record is what entering through its history state then does:
+// the leaves recorded, and the defaults beside them.
+func TestACompletedRecordIsWhereHistoryLands(t *testing.T) {
+	def := define(t, histNested())
+	got, err := def.Complete(&Snapshot[string]{Leaves: []string{"Out"}, History: map[string][]string{"R1": {"q1b"}}})
+	require.NoError(t, err)
+	m, err := def.Restore(&tctx{}, got, nil)
+	require.NoError(t, err)
+	fire(t, m, "r1")
+	assert.Equal(t, []string{"q1b", "q2a", "m1"}, m.Configuration())
+}
+
+func TestCompleteKeepsShallowRecords(t *testing.T) {
+	def := define(t, histNested())
+	got, err := def.Complete(&Snapshot[string]{Leaves: []string{"Out"}, History: map[string][]string{"R2": {"M"}}})
+	require.NoError(t, err)
+	assert.Equal(t, map[string][]string{"R2": {"M"}}, got.History, "a shallow record names a child, not leaves")
+}
+
+func TestCompleteRejectsDeepRecords(t *testing.T) {
+	def := define(t, histNested())
+	for name, tt := range map[string]struct {
+		rec  []string
+		want string
+	}{
+		"two leaves in one composite": {[]string{"q1a", "q1b"}, "two active children"},
+		"an unknown state":            {[]string{"nope"}, "isn't a state"},
+		"a leaf outside its parent":   {[]string{"m1"}, "m1 isn't inside R1"},
+		"one that clashes above it":   {[]string{"a1", "Out"}, "Out isn't inside R1"},
+		"empty":                       {[]string{}, "no active leaves"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := def.Complete(&Snapshot[string]{Leaves: []string{"Out"}, History: map[string][]string{"R1": tt.rec}})
+			require.ErrorIs(t, err, ErrInvalidSnapshot)
+			assert.ErrorContains(t, err, tt.want)
+		})
+	}
+}
+
+func TestCompleteReportsTheFirstBadRecord(t *testing.T) {
+	def := define(t, histNested())
+	snap := &Snapshot[string]{Leaves: []string{"Out"}, History: map[string][]string{
+		"Root": {"nope"},
+		"R1":   {"q1a", "q1b"},
+	}}
+	for range 20 {
+		_, err := def.Complete(snap)
+		require.ErrorIs(t, err, ErrInvalidSnapshot)
+		assert.ErrorContains(t, err, "deep record for Root", "Root comes first in the document")
+	}
+}
