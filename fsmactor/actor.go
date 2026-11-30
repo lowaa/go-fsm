@@ -68,7 +68,7 @@ type Step[State comparable, Event, Ctx any] struct {
 	// Start is set for the machine's own start: when Run started the
 	// machine, and so for Start's effects. AfterEvent's is set too when Run
 	// found the machine started already, as a restored machine is, and
-	// nothing was fired.
+	// nothing was fired. Event is then Config.Start.
 	Start bool
 	View  fsm.View[State]
 	Ctx   Ctx
