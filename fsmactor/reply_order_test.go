@@ -192,11 +192,11 @@ type panicFx struct{}
 
 type panicRunner struct{ inner *fakeRunner }
 
-func (p panicRunner) Run(ctx context.Context, f any, w *workT) {
+func (p panicRunner) Run(ctx context.Context, f any, s *stepT) {
 	if _, ok := f.(panicFx); ok {
 		panic("runner bug")
 	}
-	p.inner.Run(ctx, f, w)
+	p.inner.Run(ctx, f, s)
 }
 
 const (

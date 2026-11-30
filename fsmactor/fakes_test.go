@@ -114,6 +114,7 @@ var errAsk = errors.New("ask failed")
 type (
 	actorT = Actor[st, kind, event, *tctx, any]
 	workT  = Work[st, event, *tctx]
+	stepT  = Step[st, event, *tctx]
 	config = Config[st, kind, event, *tctx, any]
 	action = fsm.Action[st, event, *tctx, any]
 	outT   = fsm.Out[st, event, any]
@@ -312,7 +313,8 @@ func newFakeRunner() *fakeRunner {
 	}
 }
 
-func (r *fakeRunner) Run(ctx context.Context, f any, w *workT) {
+func (r *fakeRunner) Run(ctx context.Context, f any, s *stepT) {
+	w := s.Work
 	switch f := f.(type) {
 	case jobFx:
 		r.start(f, w)
@@ -357,7 +359,7 @@ func (r *fakeRunner) start(f jobFx, w *workT) {
 	case scopedJobKind:
 		w.GoScoped(f.scope, fn)
 	case afterScopeJob:
-		w.AfterScope(f.scope, fn)
+		w.AfterScope([]st{f.scope}, fn)
 	}
 }
 

@@ -2,13 +2,13 @@ package rollout
 
 import (
 	"context"
-	"sync/atomic"
 
 	"github.com/lowaa/go-fsm/fsmactor"
 )
 
 type (
 	work    = fsmactor.Work[State, Event, *Context]
+	step    = fsmactor.Step[State, Event, *Context]
 	handled = fsmactor.Handled[State, Event, *Context]
 )
 
@@ -37,7 +37,8 @@ func newRunner(cfg *Config) *runner {
 
 // Run starts one effect, on the actor's goroutine, and returns without
 // waiting for any outcome, so the actor goes on handling events.
-func (r *runner) Run(_ context.Context, f Effect, w *work) {
+func (r *runner) Run(_ context.Context, f Effect, s *step) {
+	w := s.Work
 	switch f := f.(type) {
 	case CreateCanary:
 		r.started++
@@ -113,7 +114,7 @@ func (r *runner) sample(ctx context.Context, f Sample) (Event, bool) {
 // any shift there is no traffic on it, nor a weight to reset: a canary that
 // was only part made, which a shift might fail against, is just deleted.
 func (r *runner) rollBack(w *work, f RollBack) {
-	afterScopes(w, []State{Preparing, Shifting}, func(ctx context.Context) (Event, bool) {
+	w.AfterScope([]State{Preparing, Shifting}, func(ctx context.Context) (Event, bool) {
 		if f.Shifted {
 			if err := r.cluster.SetWeight(ctx, 0); err != nil {
 				return RolledBack{Err: err}, true
@@ -121,20 +122,4 @@ func (r *runner) rollBack(w *work, f RollBack) {
 		}
 		return RolledBack{Err: r.cluster.DeleteCanary(ctx)}, true
 	})
-}
-
-// afterScopes runs fn once the work of every scope has returned. AfterScope
-// waits for one scope, so each scope's cleanup counts down, and the last to
-// run runs fn, on its tracked goroutine and under its cleanup context.
-func afterScopes(w *work, scopes []State, fn func(ctx context.Context) (Event, bool)) {
-	var left atomic.Int32
-	left.Store(int32(len(scopes))) // #nosec G115 -- a handful of scopes, never near the limit
-	for _, s := range scopes {
-		w.AfterScope(s, func(ctx context.Context) (Event, bool) {
-			if left.Add(-1) > 0 {
-				return nil, false
-			}
-			return fn(ctx)
-		})
-	}
 }

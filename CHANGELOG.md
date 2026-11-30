@@ -8,6 +8,7 @@ What each release changed. A **breaking** change says how to move to it. Before 
 - **`examples/rollout`,** a canary-deployment controller built on `fsmactor`, with a CLI that replays a good and a bad deploy.
 - **`Definition.Inside(s, anc)`:** whether `s` is a proper descendant of `anc`.
 - **`Definition.Fallbacks()`:** the event kinds that a state, and a state inside a parallel state at or below it, both take transitions on: the only kinds that can run a fallback beside a region's own transition.
+- **Two recipes.** `docs/fsmactor.md` says how to start timers and work again after a `Restore`, for each timer the whole duration or what's left. `docs/design.md` says why moves that must go together belong in one microstep.
 
 ### Changed
 - **`fsmtest.Exhaust` reports a fallback beside a region's own transition,** as a problem of the new kind `Fallback`, wrapping `fsmtest.ErrFallback`.
@@ -17,6 +18,11 @@ What each release changed. A **breaking** change says how to move to it. Before 
   - It watches only a definition whose `Fallbacks()` isn't empty, so other explorations cost what they did.
   - It can't report a fallback that runs beside a region's `Ignore`, which is the intended pattern: the fallback answers while the other regions drop the event.
   - **Breaking for tests:** an exploration that passed may fail now. Declare the fallback only where it applies, or give each region that doesn't own the event an `Ignore`; or, where running both is meant, accept it with an `Allow` func over `errors.Is(p.Err, fsmtest.ErrFallback)`.
+- **`fsmactor`: the `Runner` is given a `Step`,** the event and the machine as its `Fire` left them, not just the `Work`. An effect that needs the state the step committed, such as a status sent with a delivery, no longer has to wait for `AfterEvent`.
+  - **Breaking:** `Runner.Run(ctx, f, w *Work)` is `Run(ctx, f, s *Step)`. Use `s.Work` where `w` was.
+  - `Handled` embeds the `Step`, so `h.Event`, `h.Start`, `h.View`, `h.Ctx` and `h.Work` read as before. A `Handled` literal names the `Step`: `fsmactor.Handled[S, E, C]{Step: fsmactor.Step[S, E, C]{Event: ev}, Err: err}`.
+- **`fsmactor`: `AfterScope` takes several scopes,** and waits for the work of each.
+  - **Breaking:** `AfterScope(scope, fn)` is `AfterScope([]State{scope}, fn)`.
 
 ## v0.6.2
 

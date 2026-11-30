@@ -4,6 +4,7 @@ import (
 	"context"
 	"runtime"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -97,11 +98,47 @@ func TestScopedWorkExitingByGoexit(t *testing.T) {
 		return event{}, false
 	})
 	started := make(chan struct{})
-	b.w.AfterScope(busy, func(context.Context) (event, bool) {
+	b.w.AfterScope([]st{busy}, func(context.Context) (event, bool) {
 		close(started)
 		return event{}, false
 	})
 	recv(t, started, "cleanup")
 	b.close()
 	recv(t, b.w.done, "done")
+}
+
+// AfterScope over several scopes waits for the work of each, whichever
+// returns last. In a synctest bubble, so a cleanup that started early would
+// have closed started by the time synctest.Wait returns.
+func TestAfterScopeWaitsForEveryScope(t *testing.T) {
+	for _, last := range []st{busy, idle} {
+		t.Run(map[st]string{busy: "busy last", idle: "idle last"}[last], func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b := newBareWork(t, func(event) {})
+				release := map[st]chan struct{}{busy: make(chan struct{}), idle: make(chan struct{})}
+				for _, s := range []st{busy, idle} {
+					b.w.GoScoped(s, func(context.Context) (event, bool) {
+						<-release[s]
+						return event{}, false
+					})
+				}
+				started := make(chan struct{})
+				b.w.AfterScope([]st{busy, idle}, func(context.Context) (event, bool) {
+					close(started)
+					return event{}, false
+				})
+				first := idle
+				if last == idle {
+					first = busy
+				}
+				close(release[first])
+				synctest.Wait()
+				none(t, started, "cleanup with one scope's work still running")
+				close(release[last])
+				recv(t, started, "cleanup")
+				b.close()
+				recv(t, b.w.done, "done")
+			})
+		})
+	}
 }

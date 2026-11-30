@@ -58,7 +58,8 @@ func (p *probeRunner) work(ret *atomic.Bool) func(ctx context.Context) (event, b
 	}
 }
 
-func (p *probeRunner) Run(ctx context.Context, f any, w *workT) {
+func (p *probeRunner) Run(ctx context.Context, f any, s *stepT) {
+	w := s.Work
 	p.checkAlive("runner")
 	if !p.onActor() {
 		p.bad("runner off the actor")
@@ -78,7 +79,7 @@ func (p *probeRunner) Run(ctx context.Context, f any, w *workT) {
 			p.mu.Lock()
 			before := append([]*atomic.Bool(nil), p.scoped...)
 			p.mu.Unlock()
-			w.AfterScope(f.scope, func(ctx context.Context) (event, bool) {
+			w.AfterScope([]st{f.scope}, func(ctx context.Context) (event, bool) {
 				for i, r := range before {
 					if !r.Load() {
 						p.bad("AfterScope began before scoped job %d returned", i)
