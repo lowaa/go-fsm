@@ -3,6 +3,7 @@ package fsm
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -268,6 +269,16 @@ func (d *Definition[S, K, E, C, F]) Inside(s, anc S) bool {
 	i, ok := d.index[s]
 	a, ok2 := d.index[anc]
 	return ok && ok2 && d.inside(i, a)
+}
+
+// Fallbacks lists, in the order their first transitions are declared, the
+// event kinds that a state, and a state inside a parallel state at or below
+// it, both take a transition on, ignores aside. Only an event of such a kind,
+// fired or raised, can run a transition beside one inside its source, as a
+// fallback declared above a parallel state does beside a region's own:
+// fsmtest.Exhaust watches for that when the list isn't empty.
+func (d *Definition[S, K, E, C, F]) Fallbacks() []K {
+	return slices.Clone(d.fallbacks)
 }
 
 // Describe lists the definition as text: the state tree, two spaces per

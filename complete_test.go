@@ -191,3 +191,45 @@ func TestInside(t *testing.T) {
 		})
 	}
 }
+
+func TestFallbacks(t *testing.T) {
+	tests := map[string]struct {
+		trans []ttrans
+		want  []string
+	}{
+		"none in the spec": {nil, nil},
+		"root above a region's leaf": {[]ttrans{
+			{From: "Root", On: "k", Type: Internal}, {From: "m1", On: "k", To: "m2"},
+		}, []string{"k"}},
+		"the parallel state itself": {[]ttrans{
+			{From: "P", On: "k", Type: Internal}, {From: "a1", On: "k", Type: Internal},
+		}, []string{"k"}},
+		"a region above a nested parallel": {[]ttrans{
+			{From: "R1", On: "k", Type: Internal}, {From: "q1a", On: "k", To: "q1b"},
+		}, []string{"k"}},
+		"no parallel between": {[]ttrans{
+			{From: "M", On: "k", Type: Internal}, {From: "m1", On: "k", To: "m2"},
+		}, nil},
+		"an ignore outside": {[]ttrans{
+			{From: "Root", On: "k", Type: Ignore}, {From: "m1", On: "k", To: "m2"},
+		}, nil},
+		"an ignore inside": {[]ttrans{
+			{From: "Root", On: "k", Type: Internal}, {From: "m1", On: "k", Type: Ignore},
+		}, nil},
+		"two regions, neither inside the other": {[]ttrans{
+			{From: "a1", On: "k", Type: Internal}, {From: "m1", On: "k", To: "m2"},
+		}, nil},
+		"in the order first declared": {[]ttrans{
+			{From: "m1", On: "z", To: "m2"}, {From: "m1", On: "y", To: "m2"},
+			{From: "Root", On: "y", Type: Internal}, {From: "Root", On: "z", Type: Internal},
+		}, []string{"z", "y"}},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			// nested's own transitions, which reach every state, pair none.
+			spec := nested()
+			spec.Transitions = append(spec.Transitions, tt.trans...)
+			assert.Equal(t, tt.want, define(t, spec).Fallbacks())
+		})
+	}
+}
