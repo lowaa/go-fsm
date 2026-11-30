@@ -16,6 +16,8 @@ type Definition[State, Kind comparable, Event HasKind[Kind], Ctx Cloner[Ctx], Ef
 	trans  []*transition[State, Kind, Event, Ctx, Effect]
 	// byKey lists a state's transitions for an event kind, in declaration order.
 	byKey map[stateKind[Kind]][]int
+	// fallbacks is what Fallbacks returns.
+	fallbacks []Kind
 }
 
 type stateKind[Kind comparable] struct {
@@ -140,6 +142,59 @@ func (b *builder[S, K, E, C, F]) build() {
 	}
 	b.checkRoutes()
 	b.checkReachability()
+	b.findFallbacks()
+}
+
+// findFallbacks lists the kinds that a state, and a state inside a parallel
+// state at or below it, both take a transition on, ignores aside: as each
+// active leaf's search stops at its first candidate, only those can run a
+// transition beside one inside its source, reached from another region.
+func (b *builder[S, K, E, C, F]) findFallbacks() {
+	var kinds []K
+	from := map[K][]int{}
+	for _, t := range b.def.trans {
+		if t.spec.Type == Ignore {
+			continue
+		}
+		if _, seen := from[t.spec.On]; !seen {
+			kinds = append(kinds, t.spec.On)
+		}
+		from[t.spec.On] = append(from[t.spec.On], t.from)
+	}
+	for _, k := range kinds {
+		if b.def.anyParallelBetween(from[k]) {
+			b.def.fallbacks = append(b.def.fallbacks, k)
+		}
+	}
+}
+
+// anyParallelBetween reports whether, of states, one is inside a parallel
+// state that is another or inside it.
+func (d *Definition[S, K, E, C, F]) anyParallelBetween(states []int) bool {
+	for _, anc := range states {
+		for _, s := range states {
+			if d.parallelBetween(s, anc) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// parallelBetween reports whether s is inside a parallel state that is anc
+// or inside it.
+func (d *Definition[S, K, E, C, F]) parallelBetween(s, anc int) bool {
+	if !d.inside(s, anc) {
+		return false
+	}
+	for p := d.states[s].parent; ; p = d.states[p].parent {
+		if d.states[p].typ == Parallel {
+			return true
+		}
+		if p == anc {
+			return false
+		}
+	}
 }
 
 // Actions change the context in place on a clone; with a value type every

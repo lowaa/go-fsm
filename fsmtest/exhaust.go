@@ -22,15 +22,15 @@ type Problem[State comparable, Event any] struct {
 	Kind ProblemKind
 	// Snapshot is the configuration the Event was fired in. For a seed that
 	// failed to restore it's the seed's; for Start's failure it's nil; for an
-	// invariant failure at Start or at a seed, or a step failure at Start,
-	// it's the configuration reached.
+	// invariant failure at Start or at a seed, or a step or fallback failure
+	// at Start, it's the configuration reached.
 	Snapshot *fsm.Snapshot[State]
 	// Event is the event fired, Start's for Start, or the zero Event for a
 	// seed.
 	Event Event
 	Err   error
-	// Reached is the configuration that broke the rule, for an Invariant or
-	// a Step problem; nil otherwise.
+	// Reached is the configuration that broke the rule, for an Invariant, a
+	// StepFailed or a Fallback problem; nil otherwise.
 	Reached *fsm.Snapshot[State]
 	// Seed is the index in Exploration.From of the seed whose exploration
 	// found the problem, or -1 for Start's. Each configuration is explored
@@ -56,6 +56,15 @@ const (
 	Invariant
 	// StepFailed is a failed Exploration.Step, its Err wrapping ErrStep.
 	StepFailed
+	// Fallback is an event one of whose microsteps took a transition from a
+	// proper ancestor of another's source, its Err wrapping ErrFallback. As
+	// each active leaf's search stops at its first candidate, the outer one
+	// was reached from another region's leaf: a fallback declared above a
+	// parallel state, running beside the region's own transition. Each pair
+	// of transitions an event takes is a problem of its own, in the order
+	// taken, reported even when a later microstep of its Fire failed, and for
+	// every event that takes it; AssertExhaustive prints each pair once.
+	Fallback
 )
 
 func (k ProblemKind) String() string {
@@ -70,6 +79,8 @@ func (k ProblemKind) String() string {
 		return "invariant"
 	case StepFailed:
 		return "step failed"
+	case Fallback:
+		return "fallback"
 	default:
 		return fmt.Sprintf("ProblemKind(%d)", int(k))
 	}
@@ -112,6 +123,8 @@ func (r *Report[State, Event]) Unvisited(reach []State) []State {
 var (
 	ErrInvariant = errors.New("fsmtest: invariant failed")
 	ErrStep      = errors.New("fsmtest: step check failed")
+	// ErrFallback is wrapped by a Fallback problem's Err.
+	ErrFallback = errors.New("fsmtest: a transition above a parallel state ran beside a region's own")
 )
 
 // Step is one event an exploration fired, and what came of it, for
@@ -255,6 +268,7 @@ func Exhaust[State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.Cloner[Ctx
 			obs = &lockedObserver[State, Event]{obs: obs}
 		}
 		ex.opts = &fsm.Options[State, Event]{Observer: obs}
+		ex.observer = obs
 	}
 	ex.hook = x.OnCommit
 	if ex.hook != nil && ex.workers > 1 {
@@ -282,12 +296,22 @@ func Exhaust[State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.Cloner[Ctx
 // whether there's anything to explore.
 func (x *explorer[S, K, E, C, F]) start() bool {
 	if x.x.NewCtx != nil {
-		m := x.def.New(x.x.NewCtx(), x.opts)
+		fb := x.fallbacks()
+		m := x.def.New(x.x.NewCtx(), fb.opts)
 		m.OnCommit(x.hook)
 		res, err := m.Start(context.Background(), x.x.Start)
+		src := source[S, E]{ev: x.x.Start, fired: true, seed: -1}
 		if err == nil {
-			x.enqueue(x.outcomeOf(m, res.Effects), source[S, E]{ev: x.x.Start, fired: true, seed: -1})
+			o := x.outcomeOf(m, res.Effects)
+			o.fallback = fb.found
+			x.reportFallback(o, src)
+			x.enqueue(o, src)
 		} else {
+			// A microstep that took a fallback committed, so the machine
+			// started, and has a configuration to report it at.
+			if len(fb.found) > 0 {
+				x.reportFallback(outcome[S, C, F]{snap: x.normalise(m.Snapshot()), fallback: fb.found}, src)
+			}
 			x.report.Problems = append(x.report.Problems, Problem[S, E]{Kind: StartFailed, Event: x.x.Start, Err: err, Seed: -1})
 			if len(x.x.From) == 0 {
 				return false
@@ -323,11 +347,20 @@ func AssertExhaustive[State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.C
 	t.Helper()
 	ok := true
 	r := Exhaust(def, x)
+	// A trap in one region is found in every configuration of the others,
+	// so a pair is printed once, by its first occurrence that isn't allowed.
+	printed := map[string]bool{}
 	for _, p := range r.Problems {
 		if allowed(x.Allow, p) {
 			continue
 		}
 		ok = false
+		if p.Kind == Fallback {
+			if printed[p.Err.Error()] {
+				continue
+			}
+			printed[p.Err.Error()] = true
+		}
 		leaves := []State(nil)
 		if p.Snapshot != nil {
 			leaves = p.Snapshot.Leaves
@@ -397,6 +430,8 @@ type explorer[S, K comparable, E fsm.HasKind[K], C fsm.Cloner[C], F any] struct 
 	def  *fsm.Definition[S, K, E, C, F]
 	x    *Exploration[S, E, C, F]
 	opts *fsm.Options[S, E]
+	// observer is x.Observer, made safe to share between the workers, or nil.
+	observer fsm.Observer[S, E]
 	// hook is x.OnCommit, made safe to share between the workers.
 	hook fsm.CommitFunc[S, E, C]
 	// workers is how many goroutines fire events at once.
@@ -424,7 +459,9 @@ type outcome[S comparable, C, F any] struct {
 	// effects are the step's, kept only for a Step check.
 	effects []F
 	err     error
-	// dup is an outcome already seen, which keeps nothing.
+	// fallback is the step's Fallback problems' errors, one a pair.
+	fallback []error
+	// dup is an outcome already seen, which keeps nothing else.
 	dup bool
 }
 
@@ -589,8 +626,10 @@ func (x *explorer[S, K, E, C, F]) explore(it item[S, C], w *explored[S, E, C, F]
 		}
 	}
 	w.outcomes = make([]outcome[S, C, F], len(w.events))
+	fb := x.fallbacks()
 	for j, ev := range w.events {
-		m, err := x.def.Restore(it.ctx.Clone(), it.snap, x.opts)
+		fb.found = nil // a Fire's own pairs
+		m, err := x.def.Restore(it.ctx.Clone(), it.snap, fb.opts)
 		var res *fsm.Result[E, F]
 		if err == nil {
 			m.OnCommit(x.hook)
@@ -598,9 +637,17 @@ func (x *explorer[S, K, E, C, F]) explore(it item[S, C], w *explored[S, E, C, F]
 		}
 		if err != nil {
 			w.outcomes[j].err = err
+			// A later microstep failing doesn't undo the fallback an earlier
+			// one took, and an Allow that accepts the failure, such as
+			// IsUnhandled, mustn't hide it.
+			if len(fb.found) > 0 {
+				w.outcomes[j].snap = x.normalise(m.Snapshot())
+				w.outcomes[j].fallback = fb.found
+			}
 			continue
 		}
 		w.outcomes[j] = x.outcomeOf(m, res.Effects)
+		w.outcomes[j].fallback = fb.found
 	}
 }
 
@@ -617,13 +664,84 @@ func (x *explorer[S, K, E, C, F]) merge(it item[S, C], w *explored[S, E, C, F]) 
 	}
 	for j, ev := range w.events {
 		o := w.outcomes[j]
+		src := source[S, E]{from: it.snap, ev: ev, fired: true, seed: it.seed}
+		// The fallback came first, in a microstep before any that failed.
+		x.reportFallback(o, src)
 		switch {
 		case o.err != nil:
 			x.report.Problems = append(x.report.Problems, Problem[S, E]{Kind: Fired, Snapshot: it.snap, Event: ev, Err: o.err, Seed: it.seed})
 		case !o.dup:
-			x.enqueue(o, source[S, E]{from: it.snap, ev: ev, fired: true, seed: it.seed})
+			x.enqueue(o, src)
 		}
 	}
+}
+
+// reportFallback reports the outcome's Fallback problems, one a pair. A
+// step that reached a configuration already seen counts, as the problem is
+// in the step, not where it lands.
+func (x *explorer[S, K, E, C, F]) reportFallback(o outcome[S, C, F], src source[S, E]) {
+	at := src.from
+	if at == nil {
+		at = o.snap
+	}
+	for _, err := range o.fallback {
+		x.report.Problems = append(x.report.Problems, Problem[S, E]{
+			Kind: Fallback, Snapshot: at, Event: src.ev, Reached: o.snap, Err: err, Seed: src.seed,
+		})
+	}
+}
+
+// fallbacks makes the options a worker fires with: the owner's Observer, if
+// any, and a fallbackCheck of the worker's own when the definition has kinds
+// that could take a fallback. Watching makes every microstep build its move,
+// which costs a machine without such kinds a third of its exploration for
+// nothing.
+func (x *explorer[S, K, E, C, F]) fallbacks() *fallbackCheck[S, E] {
+	fb := &fallbackCheck[S, E]{inside: x.def.Inside, kind: func(ev E) any { return ev.Kind() }, opts: x.opts}
+	if len(x.def.Fallbacks()) > 0 {
+		fb.opts = &fsm.Options[S, E]{Observer: fsm.Observers(x.observer, fb)}
+	}
+	return fb
+}
+
+// fallbackCheck watches one machine at a time for microsteps that took a
+// transition from a proper ancestor of another's source. It keeps every
+// distinct pair, each its own problem, so an Allow that accepts one pair
+// can't hide another in the same Fire.
+type fallbackCheck[S comparable, E any] struct {
+	inside func(s, anc S) bool
+	kind   func(ev E) any
+	opts   *fsm.Options[S, E]
+	found  []error
+}
+
+func (f *fallbackCheck[S, E]) Microstep(m *fsm.Microstep[S, E]) {
+	for _, outer := range m.Taken {
+		for _, inner := range m.Taken {
+			if !f.inside(inner.From, outer.From) {
+				continue
+			}
+			// Names needn't be unique, so the message, which
+			// AssertExhaustive folds by, says all that tells two pairs
+			// apart.
+			err := fmt.Errorf("%w: on %v, %s ran beside %s inside it",
+				ErrFallback, f.kind(m.Event), route(outer), route(inner))
+			if !slices.ContainsFunc(f.found, func(e error) bool { return e.Error() == err.Error() }) {
+				f.found = append(f.found, err)
+			}
+		}
+	}
+}
+
+func (*fallbackCheck[S, E]) Dropped(*fsm.Drop[S, E]) {}
+
+// route names a transition taken, with where it went from and to.
+func route[S comparable](t fsm.Taken[S]) string {
+	var zero S
+	if t.To == zero {
+		return fmt.Sprintf("%s (from %v, internal)", t.Name, t.From)
+	}
+	return fmt.Sprintf("%s (from %v to %v)", t.Name, t.From, t.To)
 }
 
 // enqueue checks the invariant on an outcome, and the step that reached it
