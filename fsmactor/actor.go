@@ -56,10 +56,26 @@ type Config[State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.Cloner[Ctx]
 	AfterEvent func(ctx context.Context, h *Handled[State, Event, Ctx])
 }
 
-// Handled is what AfterEvent is given: the event the actor handled, how it
-// went, and the machine as it is now.
-type Handled[State comparable, Event, Ctx any] struct {
+// Step is what the Runner is given with each of an event's effects: the
+// event, and the machine and its context as the event's Fire left them,
+// after its last microstep, raised events' included. The Runner is given
+// the same Step for each of the event's effects. It must not keep the Step
+// or View, or keep or change Ctx.
+type Step[State comparable, Event, Ctx any] struct {
 	Event Event
+	// Start is set for the machine's own start: when Run started the
+	// machine, or found it started already, as a restored machine is. Event
+	// is then Config.Start, and for a restored machine nothing was fired.
+	Start bool
+	View  fsm.View[State]
+	Ctx   Ctx
+	Work  *Work[State, Event, Ctx]
+}
+
+// Handled is what AfterEvent is given: the event the actor handled, and the
+// machine as it is now, as the Runner was given them, and how it went.
+type Handled[State comparable, Event, Ctx any] struct {
+	Step[State, Event, Ctx]
 	// Err is the Fire's error, or Start's. Unless Held, it is also the
 	// call's reply, or OnError's for a Post, with one exception: a commit
 	// refused as Close began can't be held, so its call is answered
@@ -68,13 +84,6 @@ type Handled[State comparable, Event, Ctx any] struct {
 	// Held is set when Err is a refused commit and Config.Retry holds the
 	// event to try again, so the error isn't final.
 	Held bool
-	// Start is set for the machine's own start: when Run started the
-	// machine, or found it started already, as a restored machine is. Event
-	// is then Config.Start, and for a restored machine nothing was fired.
-	Start bool
-	View  fsm.View[State]
-	Ctx   Ctx
-	Work  *Work[State, Event, Ctx]
 }
 
 // RetryPolicy is how a refused commit is retried.
@@ -181,7 +190,7 @@ func (a *Actor[S, K, E, C, F]) begin(ctx context.Context) (context.Context, erro
 func (a *Actor[S, K, E, C, F]) start(ctx context.Context) error {
 	res, err := a.m.Start(ctx, a.cfg.Start)
 	if errors.Is(err, fsm.ErrStarted) {
-		a.afterEvent(ctx, &Handled[S, E, C]{Event: a.cfg.Start, Start: true})
+		a.afterEvent(ctx, &Handled[S, E, C]{Step: *a.step(a.cfg.Start, true)})
 		return nil
 	}
 	if err != nil && len(res.Unprocessed) == 0 {
@@ -267,13 +276,14 @@ func (a *Actor[S, K, E, C, F]) settle(ctx context.Context, env *envelope[E], res
 	}
 	defer deliver()
 	rest := a.route(res.Effects, &replies)
-	a.run(ctx, rest)
+	a.run(ctx, rest, a.step(env.ev, start))
 	a.work.cancelExited(a.m.Is)
 	answered, retrying := a.hold(env, res, err)
 	if !retrying {
 		a.refusals = 0 // the next outage starts from Retry.After
 	}
-	a.afterEvent(ctx, &Handled[S, E, C]{Event: env.ev, Err: err, Held: retrying, Start: start})
+	// A Step of its own, as the Runner was told not to keep or change its.
+	a.afterEvent(ctx, &Handled[S, E, C]{Step: *a.step(env.ev, start), Err: err, Held: retrying})
 	deliver()
 	if !answered {
 		a.answer(env, err)
@@ -300,13 +310,19 @@ func (a *Actor[S, K, E, C, F]) route(effects []F, replies *[]*claimed) (rest []F
 	return rest
 }
 
+// step is the event and the machine as it is now, for the Runner and
+// AfterEvent.
+func (a *Actor[S, K, E, C, F]) step(ev E, start bool) *Step[S, E, C] {
+	return &Step[S, E, C]{Event: ev, Start: start, View: a.m, Ctx: a.m.Context(), Work: a.work}
+}
+
 // run hands the effects to the Runner, in order.
-func (a *Actor[S, K, E, C, F]) run(ctx context.Context, effects []F) {
+func (a *Actor[S, K, E, C, F]) run(ctx context.Context, effects []F, s *Step[S, E, C]) {
 	if a.cfg.Runner == nil {
 		return
 	}
 	for _, f := range effects {
-		a.cfg.Runner.Run(ctx, f, a.work)
+		a.cfg.Runner.Run(ctx, f, s)
 	}
 }
 
@@ -372,7 +388,6 @@ func (a *Actor[S, K, E, C, F]) answer(env *envelope[E], err error) {
 // have started scoped work for a state that isn't active.
 func (a *Actor[S, K, E, C, F]) afterEvent(ctx context.Context, h *Handled[S, E, C]) {
 	if a.cfg.AfterEvent != nil {
-		h.View, h.Ctx, h.Work = a.m, a.m.Context(), a.work
 		a.cfg.AfterEvent(ctx, h)
 		a.work.cancelExited(a.m.Is)
 	}

@@ -13,6 +13,7 @@ var errNoConn = errors.New("connsup: no connection for that attempt")
 
 type (
 	work    = fsmactor.Work[State, Event, *Context]
+	step    = fsmactor.Step[State, Event, *Context]
 	handled = fsmactor.Handled[State, Event, *Context]
 )
 
@@ -52,7 +53,8 @@ func newRunner(cfg *Config) *runner {
 
 // Run starts one effect, on the actor's goroutine, and returns without
 // waiting for any outcome, so the actor goes on handling events.
-func (r *runner) Run(_ context.Context, f Effect, w *work) {
+func (r *runner) Run(_ context.Context, f Effect, s *step) {
+	w := s.Work
 	switch f := f.(type) {
 	case Dial:
 		w.GoScoped(Connecting, func(ctx context.Context) (Event, bool) { return r.dial(ctx, f.Attempt) })
@@ -114,7 +116,7 @@ func (r *runner) ping(ctx context.Context, f Ping) (Event, bool) {
 // finds it. The machine never pings an attempt it has left, so nothing uses
 // it meanwhile.
 func (r *runner) closeConn(f CloseConn, w *work) {
-	w.AfterScope(Pinging, func(context.Context) (Event, bool) {
+	w.AfterScope([]State{Pinging}, func(context.Context) (Event, bool) {
 		if conn, ok := r.take(f.Attempt); ok {
 			r.closeLogged(f.Attempt, f.Reason, conn)
 		}

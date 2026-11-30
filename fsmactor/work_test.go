@@ -135,7 +135,7 @@ func TestWorkAfterClose(t *testing.T) {
 	}
 	w.Go(ran)
 	w.GoScoped(busy, ran)
-	w.AfterScope(busy, ran)
+	w.AfterScope([]st{busy}, ran)
 	w.After(time.Second, note("never"))
 	assert.Zero(t, w.count())
 	assert.Empty(t, r.clock.Pending())

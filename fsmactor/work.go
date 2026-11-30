@@ -9,12 +9,14 @@ import (
 	"github.com/lowaa/go-fsm"
 )
 
-// Runner gets each effect, in order, on the actor's goroutine. ctx is the
+// Runner gets each effect, in order, on the actor's goroutine, with the
+// event that emitted it and the machine as the event left it. ctx is the
 // actor's, cancelled at Close, for a quick effect that does I/O. Slow work
-// goes through w, so the actor tracks it. Run may Post to the actor, but
-// must not Call or Inspect it, which would wait for the goroutine Run is on.
+// goes through s.Work, so the actor tracks it. Run may Post to the actor,
+// but must not Call or Inspect it, which would wait for the goroutine Run
+// is on.
 type Runner[State comparable, Event, Ctx, Effect any] interface {
-	Run(ctx context.Context, f Effect, w *Work[State, Event, Ctx])
+	Run(ctx context.Context, f Effect, s *Step[State, Event, Ctx])
 }
 
 // Work is how a Runner, AfterEvent or a Later starts work: slow work on
@@ -98,23 +100,25 @@ func (w *Work[S, E, C]) GoScoped(scope S, fn func(ctx context.Context) (ev E, ok
 }
 
 // AfterScope runs fn, tracked like Go, once every piece of work GoScoped
-// started for scope before this call has returned: cleanup that must not race
-// that work, such as removing a worktree a cancelled `git worktree add` may
-// still be making. With none running, it starts at once.
+// started for any of scopes before this call has returned: cleanup that must
+// not race that work, such as removing a worktree a cancelled `git worktree
+// add` may still be making. With none running, it starts at once.
 //
 // Once registered, fn runs even if the actor is closed while it waits, as the
 // cleanup it does is still owed. So its ctx isn't the actor's, which Close
 // cancels at once, but one with the actor's values that ends only when the
 // ctx given to Close does, or at Done: `git worktree remove` still works
 // during a Close, within its bound. Its event is dropped after Close.
-func (w *Work[S, E, C]) AfterScope(scope S, fn func(ctx context.Context) (ev E, ok bool)) {
+func (w *Work[S, E, C]) AfterScope(scopes []S, fn func(ctx context.Context) (ev E, ok bool)) {
 	w.mu.Lock()
 	_, ok := w.enterLocked()
 	ctx := w.cleanup
 	var wait []chan struct{}
 	if ok {
-		for _, job := range w.scopes[scope] {
-			wait = append(wait, job.done)
+		for _, scope := range scopes {
+			for _, job := range w.scopes[scope] {
+				wait = append(wait, job.done)
+			}
 		}
 	}
 	w.mu.Unlock()

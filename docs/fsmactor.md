@@ -59,15 +59,22 @@ type Config[State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.Cloner[Ctx]
     AfterEvent func(ctx context.Context, h *Handled[State, Event, Ctx])
 }
 
-// Handled is what AfterEvent is given.
-type Handled[State comparable, Event, Ctx any] struct {
+// Step is what the Runner is given with each of an event's effects: the
+// event, and the machine as its Fire left it. It must not keep the Step or
+// View, or keep or change Ctx.
+type Step[State comparable, Event, Ctx any] struct {
     Event Event
-    Err   error // the Fire's error; the call's reply, unless Held
-    Held  bool  // Err is a refused commit, and the event is held for a retry
     Start bool  // after Run started the machine, or found it started: Event is Config.Start
     View  fsm.View[State]
     Ctx   Ctx
     Work  *Work[State, Event, Ctx]
+}
+
+// Handled is what AfterEvent is given: the Step, and how the event went.
+type Handled[State comparable, Event, Ctx any] struct {
+    Step[State, Event, Ctx]
+    Err   error // the Fire's error; the call's reply, unless Held
+    Held  bool  // Err is a refused commit, and the event is held for a retry
 }
 
 // Run is the actor's loop. It returns when ctx is done, or Stop or Close is
@@ -112,7 +119,7 @@ func (a *Actor[...]) Done() <-chan struct{}
 // actor's, cancelled at Close, for a quick effect that does I/O. It may Post,
 // but must not Call or Inspect: they would wait for its own goroutine.
 type Runner[State comparable, Event, Ctx, Effect any] interface {
-    Run(ctx context.Context, f Effect, w *Work[State, Event, Ctx])
+    Run(ctx context.Context, f Effect, s *Step[State, Event, Ctx])
 }
 
 // Work is how a Runner starts slow work: fn runs on a goroutine the actor
@@ -125,10 +132,10 @@ func (w *Work[State, Event, Ctx]) Go(fn func(ctx context.Context) (ev Event, ok 
 func (w *Work[State, Event, Ctx]) GoScoped(scope State, fn func(ctx context.Context) (ev Event, ok bool))
 
 // AfterScope runs fn, tracked like Go, once every piece of work GoScoped
-// started for scope has returned: cleanup that must not race that work,
-// such as removing a worktree a cancelled `git worktree add` may still be
-// making. With none running, it starts at once.
-func (w *Work[State, Event, Ctx]) AfterScope(scope State, fn func(ctx context.Context) (ev Event, ok bool))
+// started for any of scopes has returned: cleanup that must not race that
+// work, such as removing a worktree a cancelled `git worktree add` may still
+// be making. With none running, it starts at once.
+func (w *Work[State, Event, Ctx]) AfterScope(scopes []State, fn func(ctx context.Context) (ev Event, ok bool))
 
 // After posts ev after d on the actor's clock. The timer is tracked and
 // stopped at Close, and the Pending stops it sooner. Pair it with
@@ -181,7 +188,7 @@ Type parameters have descriptive names in declarations, as godoc shows them, and
 1. Skip it if it's withdrawn.
 2. `Fire` it.
 3. Note the deferral effects, and decide the replies: a call a reply answers is answered from then on, so nothing later in the event (`Close`, a held retry) can drop or change it, though the reply itself waits. Its caller can still give up, as `Call`'s ctx bounds the wait, and gets `ErrAbandoned`.
-4. Hand the other effects to the `Runner`, in order.
+4. Hand the other effects to the `Runner`, in order, each with the `Step`: the event, and the machine and context as the `Fire` left them, after its last microstep.
 5. Cancel scoped work whose state was exited.
 6. Hold the events of a refused commit, with `Retry` set.
 7. Run `AfterEvent`.
@@ -208,7 +215,7 @@ The `Runner` runs on the actor's goroutine, so effects are handled in the order 
 
 - **`w.Go` runs work under the actor's context,** which `Close` and `Run`'s `ctx` cancel. Its outcome event is posted like any other, and dropped after `Close`.
 - **`w.GoScoped(scope, fn)`** also cancels the work's context as soon as `scope` is no longer active after a microstep. The machine's own stale-outcome guards (with `fsm.Generations`) still drop a late outcome. Cancelling stops the work itself, but not at once: the work may still be finishing when the state's exit actions have run.
-- **`w.AfterScope(scope, fn)`** is for what must come after that work: an exit action emits a cleanup effect, and the `Runner` runs it through `AfterScope`, so it starts only once the scope's work has returned. The library orders them, so owners don't need a lock shared between the work and its cleanup.
+- **`w.AfterScope(scopes, fn)`** is for what must come after that work: an exit action emits a cleanup effect, and the `Runner` runs it through `AfterScope`, so it starts only once the work of every scope listed has returned. The library orders them, so owners don't need a lock shared between the work and its cleanup. A rollback that deletes a canary waits for the work creating it and the work shifting traffic to it.
 - **`w.After(d, ev)`** is a tracked timer on the actor's clock. It's stopped at `Close`, and its event is dropped once the actor is closed. It returns a `Pending`, whose `Stop` cancels it sooner: a state's exit action emits a stop effect, and the `Runner` stops the timer it kept. Stopping saves the timer's goroutine and the event, but can lose the race with a timer going off, so the machine's `Generations` guard is still what makes a late timeout harmless. `w.Later` returns a `Pending` too.
 - **`Close`:**
   - stops the mailbox, so `Post` and `Call` return `ErrClosed`
@@ -225,6 +232,17 @@ The `Runner` runs on the actor's goroutine, so effects are handled in the order 
 ### The owner's own work
 
 `AfterEvent` also gets the `Work`, so the owner can schedule its own work after an event. `w.Later(d, fn)` is a timer on the actor's clock whose `fn` runs on the actor's goroutine, between events, rather than on a goroutine of its own, and posts nothing to the machine. Example: slop-bot's "carry on, save later" commit hook fails a write, returns nil and marks the record dirty; `AfterEvent` sees it dirty and, unless a rewrite is already armed, arms a `Later`, which rewrites it and, if that fails too, arms another with a longer backoff. The owner keeps an "armed" flag, or every event while the record is dirty would start another chain, and stops the armed `Later` once a commit has saved the record. Both run on the actor's goroutine, so the flag needs no lock. Neither may `Call` or `Inspect` the actor, which would wait for its own goroutine; `Post` is fine. Running on the actor keeps the rewrite ordered with the commit hook's own writes, with no lock between them, and keeps it out of the definition. `Later` and `Inspect` share one mechanism: something run on the actor between events.
+
+### After a restore
+
+A machine `Restore`d from a snapshot runs no entry action, so nothing the entry actions start through the `Runner` is running: no timer, and no work. The snapshot saves the states and the context, not the actor's timers or goroutines, which aren't the machine's. Only the owner knows how each should start again, so the library doesn't choose.
+
+The pattern is an event the owner posts before `Run`, such as `Recover`, handled by a `Reenter` on the composite to restart, through its deep history: it lands exactly where it was and runs every entry action again, so each timer is armed afresh and each piece of work started again. `examples/rollout` does this. Per timer, the owner then picks:
+
+- **The whole duration,** for a timer that measures a period, such as a bake ("healthy for ten minutes") or a sampling interval. It's the cautious choice, as the period is proved again after the restart. The entry action arms it as it always does. A restart loop shorter than the period means it never fires.
+- **What's left,** for a deadline, such as an approval that expires at a set time. The entry action keeps the deadline in the context, which the snapshot saves, and arms the timer for the deadline less the event's time, at once when that has passed. The event that enters carries the time, as actions have no clock (design.md's Time recipe). The entry action sets the deadline only when there's none, so re-entering keeps it, and the exit action clears it, so the state's next visit gets a deadline of its own. A `Reenter` runs the exit action too, before any other, so the exit action clears it only when its event isn't the recover event: the deadline then survives the restart.
+
+Work started again must be safe to repeat, as a restart may come after the work was done but before its outcome was saved: a traffic shift that sets a weight, not one that adds to it.
 
 ### The mailbox
 
@@ -299,7 +317,7 @@ The design above was silent on these, or, in two places, couldn't be built as wr
 - **The hold is the mailbox's.** The refused events go back at its front, and it stops handing out events until the retry timer releases it. So `Inspect` waits behind held events too, and `Close` drops them with the rest.
 
 **Work and timers**
-- **`AfterScope` waits for the work `GoScoped` started for its scope before the call,** not for later work: the cleanup of one visit to a state doesn't wait for the next. Its `fn` runs under the cleanup context described next, not the scope's or the actor's.
+- **`AfterScope` waits for the work `GoScoped` started for its scopes before the call,** not for later work: the cleanup of one visit to a state doesn't wait for the next. Its `fn` runs under the cleanup context described next, not the scope's or the actor's.
 - **The work's outcome is posted before it counts as returned,** so the cleanup's event always follows the work's.
 - **Cleanup that is owed still runs, and can still do its work.** An `AfterScope` registered before `Close` runs once the work returns, and `Done` waits for it. Its context isn't the actor's, which `Close` cancels at once, or the design's own example, a `git worktree remove` after a cancelled `git worktree add`, would fail at shutdown. It is `context.WithoutCancel` of the actor's, so it keeps its values, and it ends when the `ctx` given to `Close` is done, or at `Done`. Its event is dropped. Only a `Close` bounds it: after `Stop`, or `Run`'s `ctx` ending, a cleanup that waits on its context waits until a `Close` with a bound comes, so shutting down from there, call `Close(ctx)` too. With several `Close`s, the first `ctx` to end ends it, for good.
 - **After `Close`, `Work` starts nothing:** `Go`, `GoScoped`, `AfterScope`, `After` and `Later` do nothing.
@@ -355,5 +373,9 @@ From the user, 2026-11-29:
 - **`TestRandomInterleavings` keeps its sleeps.** They only vary the interleavings; every assertion waits on channels and locks, not on time. It's kept as long as it stays fast: about 1.5s, or 3s under `-race`. It's also why `fsmactor`'s coverage varies a little between runs, so its coverage baseline isn't pruned upward from one run.
 - **Retries back off,** by `RetryPolicy.Factor` up to `Max`, starting again from `After` once an event goes through (v0.4).
 - **`After` and `Later` return a `Pending`,** whose `Stop` cancels the timer (v0.4). A stopped timer still needs the machine's stale-timeout guard, as `Stop` can lose the race.
+
+**Changes, from slop-bot and the rollout example, approved by the user (v0.7):**
+- **The `Runner` is given a `Step`,** not just the `Work`: the event, and the machine and context as its `Fire` left them. An effect that needed the state just committed, such as publishing a status with the delivery it starts, had to wait for `AfterEvent`. `Handled` embeds the `Step`, so the two say the same of the event. The view is the machine after the whole `Fire`, its raised events included, as the actor hands effects over only once `Fire` returns.
+- **`AfterScope` takes several scopes:** cleanup that must wait for the work of two states, as a rollback waits for the canary's create and its traffic shift, needed one `AfterScope` per scope and a counter, which the rollout example carried.
 
 **A change, from slop-bot, approved by the user (v0.6.2): an explicit reply waits for its step's effects.** A `Replier` used to be answered in step 3, before the `Runner` had the step's other effects, so a caller could see its answer before a delivery the same step emitted had been handed off, as slop-bot's hand-back did under load. Replies now go out in step 8 with the default one, so every answer follows its step's effects and `AfterEvent`.
