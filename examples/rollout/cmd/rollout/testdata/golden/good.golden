@@ -1,0 +1,87 @@
+      0s  start        (enter)  => [Idle]
+      0s  a good deploy: a blip at 25%, a pause, and a gated step approved and promoted
+      0s  > start
+      0s  Start        Idle --Start--> Rollout  => [Preparing]
+      0s  CanaryReady  Preparing --CanaryReady--> Progressing  => [Shifting Healthy Pending]
+      0s                 note: canary ready: step 1 of 4 at 10%
+      0s  WeightSet    Shifting --WeightSet--> Baking  => [Baking Healthy Pending]
+      0s                 traffic: step 1 at 10%: baking
+    3m0s  Timeout      sample  => [Baking Healthy Pending]
+    3m0s  Sampled      Health --Sampled--> Judge [good sample] -> Healthy  => [Baking Healthy Pending]
+    3m0s                 health: error rate 0.20% (limit 1.00%)
+    6m0s  Timeout      sample  => [Baking Healthy Pending]
+    6m0s  Sampled      Health --Sampled--> Judge [good sample] -> Healthy  => [Baking Healthy Pending]
+    6m0s                 health: error rate 0.20% (limit 1.00%)
+    9m0s  Timeout      sample  => [Baking Healthy Pending]
+    9m0s  Sampled      Health --Sampled--> Judge [good sample] -> Healthy  => [Baking Healthy Pending]
+    9m0s                 health: error rate 0.20% (limit 1.00%)
+   10m0s  Timeout      Baking --Timeout--> Advance [next step] -> Shifting  => [Shifting Healthy Pending]
+   10m0s                 traffic: baked: step 2 at 25%
+   10m0s  WeightSet    Shifting --WeightSet--> Baking  => [Baking Healthy Pending]
+   10m0s                 traffic: step 2 at 25%: baking
+   12m0s  Timeout      sample  => [Baking Healthy Pending]
+   12m0s  Sampled      Health --Sampled--> Judge [good sample] -> Healthy  => [Baking Healthy Pending]
+   12m0s                 health: error rate 0.20% (limit 1.00%)
+   15m0s  Timeout      sample  => [Baking Healthy Pending]
+   15m0s  Sampled      Health --Sampled--> Judge [bad sample] -> Degraded  => [Baking Degraded Pending]
+   15m0s                 health: error rate 2.00% (limit 1.00%): 1 bad in a row
+   18m0s  Timeout      sample  => [Baking Degraded Pending]
+   18m0s  Sampled      Health --Sampled--> Judge [recovered] -> Healthy  => [Baking Healthy Pending]
+   18m0s                 health: error rate 0.20% (limit 1.00%): recovered, the bake starts over
+   18m0s  RestartBake  restart bake -> Baking  => [Baking Healthy Pending]
+   21m0s  Timeout      sample  => [Baking Healthy Pending]
+   21m0s  Sampled      Health --Sampled--> Judge [good sample] -> Healthy  => [Baking Healthy Pending]
+   21m0s                 health: error rate 0.20% (limit 1.00%)
+   24m0s  Timeout      sample  => [Baking Healthy Pending]
+   24m0s  Sampled      Health --Sampled--> Judge [good sample] -> Healthy  => [Baking Healthy Pending]
+   24m0s                 health: error rate 0.20% (limit 1.00%)
+   27m0s  Timeout      sample  => [Baking Healthy Pending]
+   27m0s  Sampled      Health --Sampled--> Judge [good sample] -> Healthy  => [Baking Healthy Pending]
+   27m0s                 health: error rate 0.20% (limit 1.00%)
+   28m0s  Timeout      Baking --Timeout--> Advance [next step] -> Shifting  => [Shifting Healthy Pending]
+   28m0s                 traffic: baked: step 3 at 50%
+   28m0s  WeightSet    Shifting --WeightSet--> Baking  => [Baking Healthy Pending]
+   28m0s                 traffic: step 3 at 50%: baking
+   30m0s  Timeout      sample  => [Baking Healthy Pending]
+   30m0s  Sampled      Health --Sampled--> Judge [good sample] -> Healthy  => [Baking Healthy Pending]
+   30m0s                 health: error rate 0.20% (limit 1.00%)
+   31m0s  > pause
+   31m0s  Pause        Rollout --Pause--> Paused  => [Paused]
+   34m0s  > resume
+   34m0s  Resume       Paused --Resume--> RolloutH  => [Baking Healthy Pending]
+   37m0s  Timeout      sample  => [Baking Healthy Pending]
+   37m0s  Sampled      Health --Sampled--> Judge [good sample] -> Healthy  => [Baking Healthy Pending]
+   37m0s                 health: error rate 0.20% (limit 1.00%)
+   40m0s  Timeout      sample  => [Baking Healthy Pending]
+   40m0s  Sampled      Health --Sampled--> Judge [good sample] -> Healthy  => [Baking Healthy Pending]
+   40m0s                 health: error rate 0.20% (limit 1.00%)
+   43m0s  Timeout      sample  => [Baking Healthy Pending]
+   43m0s  Sampled      Health --Sampled--> Judge [good sample] -> Healthy  => [Baking Healthy Pending]
+   43m0s                 health: error rate 0.20% (limit 1.00%)
+   44m0s  Timeout      Baking --Timeout--> Advance [awaiting approval] -> Baking  => [Baking Healthy Pending]
+   44m0s                 traffic: step 3 waits: the step awaits approval
+   45m0s  > approve step 3, as alice
+   45m0s  Approve      Pending --Approve--> Approved  => [Baking Healthy Approved]
+   45m0s                 note: step 3 approved by alice
+   46m0s  Timeout      sample  => [Baking Healthy Approved]
+   46m0s  Sampled      Health --Sampled--> Judge [good sample] -> Healthy  => [Baking Healthy Approved]
+   46m0s                 health: error rate 0.20% (limit 1.00%)
+   47m0s  > promote
+   47m0s  Promote      Baking --Promote--> Advance [next step] -> Shifting  => [Shifting Healthy Approved]
+   47m0s                 traffic: promoted: step 4 at 100%
+   47m0s  StepStarted  Approved --StepStarted--> Pending  => [Shifting Healthy Pending]
+   47m0s  WeightSet    Shifting --WeightSet--> Baking  => [Baking Healthy Pending]
+   47m0s                 traffic: step 4 at 100%: baking
+   47m0s    promote: at 100%
+   49m0s  Timeout      sample  => [Baking Healthy Pending]
+   49m0s  Sampled      Health --Sampled--> Judge [good sample] -> Healthy  => [Baking Healthy Pending]
+   49m0s                 health: error rate 0.20% (limit 1.00%)
+   52m0s  Timeout      sample  => [Baking Healthy Pending]
+   52m0s  Sampled      Health --Sampled--> Judge [good sample] -> Healthy  => [Baking Healthy Pending]
+   52m0s                 health: error rate 0.20% (limit 1.00%)
+   55m0s  Timeout      sample  => [Baking Healthy Pending]
+   55m0s  Sampled      Health --Sampled--> Judge [good sample] -> Healthy  => [Baking Healthy Pending]
+   55m0s                 health: error rate 0.20% (limit 1.00%)
+   57m0s  Timeout      Baking --Timeout--> Advance [last step] -> Done  => [Done]
+   57m0s                 traffic: baked: rolled out at 100%
+   57m0s  done, step 4 at 100%
