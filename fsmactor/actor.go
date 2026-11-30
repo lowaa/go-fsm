@@ -251,9 +251,11 @@ func (a *Actor[S, K, E, C, F]) settle(ctx context.Context, env *envelope[E], res
 	// runs, so nothing after can answer or drop their calls; they are
 	// delivered once the rest is done, so no caller sees one before the
 	// effects that precede it have gone to the Runner, or before AfterEvent.
-	// The deferred delivery is for a panic in the Runner or AfterEvent with
-	// the owner recovering: a decided reply still reaches its caller.
-	replies, rest := a.route(res.Effects)
+	// The deferred delivery is for a panic with the owner recovering, in an
+	// effect's Reply or Defer, the Runner or AfterEvent: a decided reply
+	// still reaches its caller. So it's set up before routing, which adds to
+	// replies as it claims each one.
+	var replies []*claimed
 	delivered := false
 	deliver := func() {
 		if !delivered {
@@ -264,6 +266,7 @@ func (a *Actor[S, K, E, C, F]) settle(ctx context.Context, env *envelope[E], res
 		}
 	}
 	defer deliver()
+	rest := a.route(res.Effects, &replies)
 	a.run(ctx, rest)
 	a.work.cancelExited(a.m.Is)
 	answered, retrying := a.hold(env, res, err)
@@ -277,15 +280,16 @@ func (a *Actor[S, K, E, C, F]) settle(ctx context.Context, env *envelope[E], res
 	}
 }
 
-// route claims the replies and notes the deferrals, in the order they came,
-// and returns the claimed replies and the effects for the Runner.
-func (a *Actor[S, K, E, C, F]) route(effects []F) (replies []*claimed, rest []F) {
+// route claims the replies, adding each to replies as it does, and notes
+// the deferrals, in the order they came. It returns the effects for the
+// Runner.
+func (a *Actor[S, K, E, C, F]) route(effects []F, replies *[]*claimed) (rest []F) {
 	for _, f := range effects {
 		switch v := any(f).(type) {
 		case Replier:
 			id, value, err := v.Reply()
 			if r := a.calls.claim(id, value, err); r != nil {
-				replies = append(replies, r)
+				*replies = append(*replies, r)
 			}
 		case Deferrer:
 			a.calls.deferral(v.Defer())
@@ -293,7 +297,7 @@ func (a *Actor[S, K, E, C, F]) route(effects []F) (replies []*claimed, rest []F)
 			rest = append(rest, f)
 		}
 	}
-	return replies, rest
+	return rest
 }
 
 // run hands the effects to the Runner, in order.

@@ -53,7 +53,8 @@ func (a *Actor[S, K, E, C, F]) Post(ctx context.Context, ev E) error {
 // begins the event, the call is withdrawn and returns ErrWithdrawn (unless
 // it's Durable). Done after, the event runs on, and the caller gets
 // ErrAbandoned; if the call was deferred, the actor posts Config.Abandoned's
-// event for it.
+// event for it, unless a step has already decided its answer, which waits
+// only for that step's effects.
 func (a *Actor[S, K, E, C, F]) Call(ctx context.Context, build func(id CallID) E, opts ...PostOption) (any, error) {
 	q, err := a.send(ctx, build, opts)
 	if err != nil {

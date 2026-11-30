@@ -198,7 +198,7 @@ The `Runner` runs on the actor's goroutine, so effects are handled in the order 
 - **The default reply:** when the `Fire` for a call's event finishes, the call is answered by default with its error (`nil`, or e.g. `ErrUnhandled` with the event's kind and leaves) and no value. That happens unless a `Replier` answered it, or a `Deferrer` effect named it. Simple calls need no reply effect at all.
 - **Deferred calls** stay open until a `Replier` answers them, or `Close` answers them with `ErrDropped`. The default reply never fires early.
 - **A caller who gives up** before the actor begins its event withdraws it: it's never fired (unless it's durable), and the caller gets `ErrWithdrawn`. Once begun, the event runs to completion, and the caller gets `ErrAbandoned` wrapping `ctx.Err()`, so it can tell "never ran" from "ran, and I stopped waiting". A late reply is discarded.
-- **An abandoned deferred call reaches the machine.** When the caller of a deferred call gives up, the actor posts the event `Config.Abandoned` makes for its id. The machine can then unwind work begun for it: an attach that was waiting for a conversation to stop releases its lease and hands back.
+- **An abandoned deferred call reaches the machine.** When the caller of a deferred call gives up, the actor posts the event `Config.Abandoned` makes for its id. The machine can then unwind work begun for it: an attach that was waiting for a conversation to stop releases its lease and hands back. Not when a step has already decided its answer, which is only waiting for that step's effects: the call is answered, so there's nothing to unwind, and the caller just gets `ErrAbandoned`.
 
 ### Durable events
 
