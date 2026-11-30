@@ -50,7 +50,7 @@ func (r *runner) Run(_ context.Context, f Effect, w *work) {
 		w.GoScoped(Health, func(ctx context.Context) (Event, bool) { return r.sample(ctx, f) })
 	case RollBack:
 		r.started++
-		r.rollBack(w)
+		r.rollBack(w, f)
 	case StartTimer:
 		// The machine stops a timer before arming it again, but for the
 		// sample timer, which re-arms itself as it goes off; this keeps one
@@ -109,11 +109,15 @@ func (r *runner) sample(ctx context.Context, f Sample) (Event, bool) {
 // create and shift work that leaving Rollout cancelled has returned: a shift
 // still finishing could otherwise set its weight after the rollback's, or
 // send traffic to a canary that's gone. Deleting the canary with traffic
-// still on it would fail requests, so a failed shift to 0 keeps it.
-func (r *runner) rollBack(w *work) {
+// still on it would fail requests, so a failed shift to 0 keeps it. Before
+// any shift there is no traffic on it, nor a weight to reset: a canary that
+// was only part made, which a shift might fail against, is just deleted.
+func (r *runner) rollBack(w *work, f RollBack) {
 	afterScopes(w, []State{Preparing, Shifting}, func(ctx context.Context) (Event, bool) {
-		if err := r.cluster.SetWeight(ctx, 0); err != nil {
-			return RolledBack{Err: err}, true
+		if f.Shifted {
+			if err := r.cluster.SetWeight(ctx, 0); err != nil {
+				return RolledBack{Err: err}, true
+			}
 		}
 		return RolledBack{Err: r.cluster.DeleteCanary(ctx)}, true
 	})

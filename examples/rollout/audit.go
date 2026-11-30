@@ -13,6 +13,11 @@ import (
 // RowVersion is the version of the rows this package writes. Version 1 rows
 // were written before the Approval region existed, so their snapshots have no
 // leaf in it.
+//
+// A context field that a later version adds reads as its zero value from an
+// older row, so each must be safe at zero: no approvals means the current
+// step waits for one, and attempts from 0 are passed by the work Recover asks
+// for. A change that can't be read that way needs a new version.
 const RowVersion = 2
 
 const approvalVersion = 2

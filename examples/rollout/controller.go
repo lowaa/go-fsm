@@ -31,9 +31,9 @@ type Config struct {
 	// and Plan and Policy come from the row.
 	From *Row
 	// Approvals are the approvals the caller stored, which a restart from
-	// From replays, after Recover. Replaying one that has gone through is
-	// harmless: an approval of the current step, approved already, changes
-	// nothing, and one of a step passed is refused.
+	// From replays, after Recover. Replaying any is safe: each carries the
+	// step that was current when it was made, and counts only for that step,
+	// so one that was refused, or has gone through, changes nothing.
 	Approvals []StoredApproval
 	// Observer, if set, is told of every microstep beside the controller's
 	// own observer, such as an fsmslog.Observer.
@@ -44,9 +44,11 @@ type Config struct {
 	Processed func(Report)
 }
 
-// StoredApproval is an approval of Step, by By, as the caller stores it.
+// StoredApproval is an approval of Step, by By, as the caller stores it. At
+// is the step that was current when it was made: NewApproval sets it.
 type StoredApproval struct {
 	Step int
+	At   int
 	By   string
 }
 
@@ -155,7 +157,7 @@ func New(cfg *Config) (*Controller, error) {
 		// closed, or its mailbox full, and this one is new, and unbounded.
 		_ = ctl.post(Recover{})
 		for _, a := range c.Approvals {
-			_ = ctl.post(Approve{Step: a.Step, By: a.By})
+			_ = ctl.post(Approve{Step: a.Step, At: a.At, By: a.By})
 		}
 	}
 	return ctl, nil
@@ -203,15 +205,22 @@ func (ctl *Controller) Promote(ctx context.Context) (int, error) {
 	return fsmactor.CallAs[int](ctx, ctl.actor, func(id fsmactor.CallID) Event { return Promote{Call: id} })
 }
 
-// Approve approves step, so it may promote, as approved by by. The caller
-// stores the approval before it calls, and passes what it stored as
+// NewApproval makes an approval of step, by by, made now: at the step the
+// status says is current. The caller stores it, then sends it with Approve.
+func (ctl *Controller) NewApproval(step int, by string) StoredApproval {
+	return StoredApproval{Step: step, At: ctl.Status().Step, By: by}
+}
+
+// Approve sends an approval NewApproval made, so its step may promote. The
+// caller stores the approval before it calls, and passes what it stored as
 // Config.Approvals to a restart, which replays it. That replay is what makes
 // the call safe to mark durable: its caller giving up doesn't withdraw it,
-// and one that Close drops is replayed. An approval for a step other than
-// the current one is ErrNotCurrent.
-func (ctl *Controller) Approve(ctx context.Context, step int, by string) error {
+// and one that Close drops is replayed. An approval of a step other than the
+// current one, or made while another was, is ErrNotCurrent, then and on
+// every replay.
+func (ctl *Controller) Approve(ctx context.Context, a StoredApproval) error {
 	_, err := ctl.actor.Call(ctx, func(id fsmactor.CallID) Event {
-		return Approve{Call: id, Step: step, By: by}
+		return Approve{Call: id, Step: a.Step, At: a.At, By: a.By}
 	}, fsmactor.Durable())
 	return err
 }

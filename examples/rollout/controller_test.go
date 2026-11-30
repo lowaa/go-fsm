@@ -121,9 +121,9 @@ func TestGatedStepPromotedByPromote(t *testing.T) {
 	assert.ErrorContains(t, err, "awaits approval")
 	r.expect(KindPromote)
 
-	require.ErrorIs(t, r.ctl.Approve(t.Context(), 3, "alice"), ErrNotCurrent)
+	require.ErrorIs(t, r.ctl.Approve(t.Context(), r.ctl.NewApproval(3, "alice")), ErrNotCurrent)
 	r.expect(KindApprove)
-	require.NoError(t, r.ctl.Approve(t.Context(), 2, "alice"))
+	require.NoError(t, r.ctl.Approve(t.Context(), r.ctl.NewApproval(2, "alice")))
 	r.expect(KindApprove)
 	r.status(Status{Phase: PhaseBaking, Step: 2, Weight: 50, Health: Healthy, Approved: true})
 	assert.Equal(t, []string{"step 2 approved by alice"}, r.audit.last().Notes)
@@ -158,7 +158,7 @@ func TestApproveIsDurable(t *testing.T) {
 	r.toBaking()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	assert.ErrorIs(t, r.ctl.Approve(ctx, 1, "alice"), fsmactor.ErrAbandoned)
+	assert.ErrorIs(t, r.ctl.Approve(ctx, r.ctl.NewApproval(1, "alice")), fsmactor.ErrAbandoned)
 	r.expect(KindApprove)
 	r.status(Status{Phase: PhaseBaking, Step: 1, Weight: 25, Health: Healthy, Approved: true})
 }
@@ -234,7 +234,7 @@ func TestRestartFromTheAuditLog(t *testing.T) {
 func TestRestartWithAStaleApprovalWaits(t *testing.T) {
 	first := newRig(t, nil)
 	first.toBaking()
-	require.NoError(t, first.ctl.Approve(t.Context(), 1, "alice"))
+	require.NoError(t, first.ctl.Approve(t.Context(), first.ctl.NewApproval(1, "alice")))
 	first.expect(KindApprove)
 	first.audit.refuseIf(func(row *Row) bool { return row.Event == "StepStarted" })
 	for first.next().Timer != TimerBake {
@@ -263,13 +263,37 @@ func TestRestartReplaysTheStoredApprovals(t *testing.T) {
 
 	r := newRig(t, func(c *Config) {
 		c.From = roundTrip(t, first.audit.last())
-		c.Approvals = []StoredApproval{{Step: 1, By: "bob"}, {Step: 2, By: "alice"}}
+		c.Approvals = []StoredApproval{{Step: 1, At: 1, By: "bob"}, {Step: 2, At: 2, By: "alice"}}
 	})
 	r.expect(KindRecover)
 	r.expect(KindApprove) // step 1's, passed: refused
 	r.expect(KindApprove)
 	r.status(Status{Phase: PhaseBaking, Step: 2, Weight: 50, Health: Healthy, Approved: true})
 	assert.Equal(t, []string{"step 2 approved by alice"}, r.audit.last().Notes)
+}
+
+// Bob approves step 2 at step 1: too early, so it's refused, but he stored
+// it first, as the contract says. The rollout reaches step 2, and a restart
+// replays what he stored: it is still refused, as it was made at step 1.
+func TestARefusedApprovalStaysRefusedOnReplay(t *testing.T) {
+	first := newRig(t, nil)
+	first.toBaking()
+	early := first.ctl.NewApproval(2, "bob")
+	require.ErrorIs(t, first.ctl.Approve(t.Context(), early), ErrNotCurrent)
+	first.expect(KindApprove)
+	first.bake(good)
+	first.shifted(2)
+	first.shutDown()
+
+	r := newRig(t, func(c *Config) {
+		c.From = roundTrip(t, first.audit.last())
+		c.Approvals = []StoredApproval{early}
+	})
+	r.expect(KindRecover)
+	r.expect(KindApprove)
+	r.status(Status{Phase: PhaseBaking, Step: 2, Weight: 50, Health: Healthy})
+	r.bake(good)
+	assert.Equal(t, []string{"step 2 waits: the step awaits approval"}, r.audit.last().Traffic)
 }
 
 // A rollback the controller stopped in the middle of carries on after a
@@ -413,7 +437,7 @@ func TestRollbackWaitsForTheCancelledCreate(t *testing.T) {
 
 		create.ok()
 		r.expectIgnored(KindCanaryReady)
-		r.rolledBack()
+		r.deleted()
 		assert.Empty(t, r.cluster.overlapping())
 	})
 }
@@ -453,13 +477,16 @@ func TestShiftFailureRollsBack(t *testing.T) {
 // which deletes it.
 func TestAFailedCreateRollsBackTheCanary(t *testing.T) {
 	r := newRig(t, nil)
+	r.cluster.failReset.Store(true) // a reset against a part-made canary would fail
 	require.NoError(t, r.ctl.Start())
 	r.expect(KindStart)
 	r.call(opCreate, 0).fail(errBoom)
 	r.expect(KindCanaryFailed)
 	r.phase(PhaseRollingBack)
 	assert.Equal(t, []string{"rolling back: canary failed: boom"}, r.audit.last().Notes)
-	r.rolledBack()
+	r.deleted()
+	assert.Equal(t, []string{"create 0", "create 0 returned", "delete 0", "delete 0 returned"}, r.cluster.callLog(),
+		"no traffic was shifted, so no reset to fail before the delete")
 	r.shutDown()
 }
 

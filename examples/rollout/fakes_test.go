@@ -125,6 +125,10 @@ type fakeCluster struct {
 	stubborn atomic.Bool
 	release  chan struct{}
 	once     sync.Once
+
+	// failReset makes a shift to 0 fail at once, as one against a canary
+	// that was only part made might.
+	failReset atomic.Bool
 }
 
 type clusterCall struct {
@@ -159,6 +163,9 @@ func (f *fakeCluster) call(ctx context.Context, o op, weight int) error {
 		f.inflight.Add(-1)
 		close(c.returned)
 	}()
+	if o == opWeight && weight == 0 && f.failReset.Load() {
+		return errBoom
+	}
 	done := ctx.Done()
 	if f.stubborn.Load() {
 		done = f.release
@@ -466,6 +473,15 @@ func (r *rig) rolledBack() {
 	r.call(opDelete, 0).ok()
 	r.expect(KindRolledBack)
 	r.status(Status{Phase: PhaseFailed, Step: r.ctl.Status().Step})
+}
+
+// deleted answers the rollback of a canary no traffic was ever shifted to:
+// its delete, with no weight to reset.
+func (r *rig) deleted() {
+	r.t.Helper()
+	r.call(opDelete, 0).ok()
+	r.expect(KindRolledBack)
+	r.status(Status{Phase: PhaseFailed})
 }
 
 // events lists the rows' events.

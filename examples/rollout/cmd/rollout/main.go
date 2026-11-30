@@ -173,7 +173,7 @@ func (r *replay) resume() error { return r.post(r.ctl.Resume) }
 func approve(step int, by string) func(*replay) error {
 	return func(r *replay) error {
 		r.owed++
-		if err := r.ctl.Approve(context.Background(), step, by); err != nil {
+		if err := r.ctl.Approve(context.Background(), r.ctl.NewApproval(step, by)); err != nil {
 			r.out.say("  approve: %v", err)
 		}
 		return nil

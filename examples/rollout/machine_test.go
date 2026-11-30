@@ -99,7 +99,11 @@ func TestMachineScenarios(t *testing.T) {
 			{WeightSet{3, 50}, baking, []Effect{bakeTimer(4)}},
 			// Step 2 is gated: the bake ends, and starts over.
 			{Timeout{TimerBake, 4}, baking, []Effect{stopBake, bakeTimer(5)}},
-			{Approve{Call: 9, Step: 2, By: "alice"}, []State{Baking, Healthy, Approved}, nil},
+			// An approval of step 2 made at step 1 was too early, however late
+			// it comes.
+			{Approve{Call: 8, Step: 2, At: 1, By: "bob"}, baking, []Effect{
+				Reply{Call: 8, Err: fmt.Errorf("%w: approved step 2, made at step 1, at step 2", ErrNotCurrent)}}},
+			{Approve{Call: 9, Step: 2, At: 2, By: "alice"}, []State{Baking, Healthy, Approved}, nil},
 			// Promote's reply waits for the weight.
 			{Promote{Call: 7}, shifting, []Effect{stopBake, Defer{7}, SetWeight{4, 100}}},
 			{WeightSet{4, 100}, baking, []Effect{Reply{Call: 7, Value: 100}, bakeTimer(6)}},
@@ -111,7 +115,7 @@ func TestMachineScenarios(t *testing.T) {
 			// While Health isn't healthy, the step doesn't promote.
 			{Timeout{TimerBake, 2}, []State{Baking, Degraded, Pending}, []Effect{stopBake, bakeTimer(4)}},
 			{Timeout{TimerSample, 3}, []State{Baking, Degraded, Pending}, []Effect{Sample{2}, sampleTimer(5)}},
-			{Sampled{2, 0, errBoom}, []State{RollingBack}, []Effect{stopSample, stopBake, RollBack{}}},
+			{Sampled{2, 0, errBoom}, []State{RollingBack}, []Effect{stopSample, stopBake, RollBack{Shifted: true}}},
 			{RolledBack{}, []State{Failed}, nil},
 		}},
 		{"a recovery restarts the bake", []move{
@@ -136,13 +140,13 @@ func TestMachineScenarios(t *testing.T) {
 			{WeightSet{3, 50}, baking, []Effect{bakeTimer(3)}},
 			{Promote{Call: 8}, baking, []Effect{stopBake,
 				Reply{Call: 8, Err: fmt.Errorf("%w: the step awaits approval", ErrNotPromoted)}, bakeTimer(4)}},
-			{Approve{Call: 9, Step: 3, By: "bob"}, baking, []Effect{
-				Reply{Call: 9, Err: fmt.Errorf("%w: approved step 3, at step 2", ErrNotCurrent)}}},
+			{Approve{Call: 9, Step: 3, At: 2, By: "bob"}, baking, []Effect{
+				Reply{Call: 9, Err: fmt.Errorf("%w: approved step 3, made at step 2, at step 2", ErrNotCurrent)}}},
 		}},
 		{"a shift that fails rolls back, and answers the promote waiting on it", []move{
 			{Promote{Call: 7}, shifting, []Effect{stopBake, Defer{7}, SetWeight{3, 50}}},
 			{ShiftFailed{2, errBoom}, shifting, nil}, // step 1's: stale
-			{ShiftFailed{3, errBoom}, []State{RollingBack}, []Effect{stopSample, RollBack{}, Reply{Call: 7, Err: ErrRolledBack}}},
+			{ShiftFailed{3, errBoom}, []State{RollingBack}, []Effect{stopSample, RollBack{Shifted: true}, Reply{Call: 7, Err: ErrRolledBack}}},
 			{Promote{Call: 8}, []State{RollingBack}, []Effect{Reply{Call: 8, Err: ErrNotBaking}}},
 			{Pause{}, []State{RollingBack}, nil},
 			{RolledBack{errBoom}, []State{Failed}, nil},
@@ -226,6 +230,25 @@ func TestAStaleApprovalIsNotStep2s(t *testing.T) {
 	assert.Equal(t, []State{Baking, Healthy, Pending}, m.Configuration())
 }
 
+// An approval of step 2 that comes while Approved is still step 1's, before
+// any Recover, is recorded: the region already says Approved, but the step
+// isn't, until this.
+func TestAnApprovalOverAStaleOneCounts(t *testing.T) {
+	c := populated()
+	c.Promoting, c.Approvals = 0, []int{1}
+	m, err := NewDefinition().Restore(c, &Snapshot{Leaves: []State{Baking, Healthy, Approved}}, nil)
+	require.NoError(t, err)
+	res, err := m.Fire(context.Background(), Approve{Call: 9, Step: 2, At: 2, By: "alice"})
+	require.NoError(t, err)
+	assert.Empty(t, res.Effects, "no refusal")
+	assert.Equal(t, []int{1, 2}, m.Context().Approvals)
+
+	gen, _ := m.Context().Timers.Gen(TimerBake)
+	_, err = m.Fire(context.Background(), Timeout{TimerBake, gen})
+	require.NoError(t, err)
+	assert.Equal(t, 3, m.Context().Step, "step 2 promotes")
+}
+
 func TestRecoverRestartsTheWorkOfWhereItWas(t *testing.T) {
 	m := newMachine(t)
 	play(t, m, toFirstBake)
@@ -241,7 +264,7 @@ func TestStatusOf(t *testing.T) {
 	m := newMachine(t)
 	assert.Equal(t, Status{Phase: PhaseIdle}, statusOf(m, m.Context()))
 	play(t, m, toFirstBake)
-	play(t, m, []move{{Approve{Call: 1, Step: 1, By: "alice"}, []State{Baking, Healthy, Approved}, nil}})
+	play(t, m, []move{{Approve{Call: 1, Step: 1, At: 1, By: "alice"}, []State{Baking, Healthy, Approved}, nil}})
 	st := statusOf(m, m.Context())
 	assert.Equal(t, Status{Phase: PhaseBaking, Step: 1, Weight: 25, Health: Healthy, Approved: true}, st)
 	assert.Equal(t, "baking, step 1 at 25%, Healthy, approved", st.String())
@@ -322,7 +345,7 @@ func exploration() *fsmtest.Exploration[State, Event, *Context, Effect] {
 			Pending, Approved, Paused, RollingBack, Done, Failed},
 		Invariant: invariant,
 		Step:      stepRules,
-		OnCommit:  rowsHaveTheirRegionsNotes,
+		OnCommit:  commitRules,
 	}
 }
 
@@ -342,7 +365,10 @@ func currentAndStale(c *Context) []Event {
 	for _, a := range []int{c.Attempt, c.Attempt - 1} {
 		events = append(events, CanaryReady{a}, CanaryFailed{a, errBoom}, WeightSet{a, weight}, ShiftFailed{a, errBoom})
 	}
-	return append(events, Approve{Call: 9, Step: c.Step, By: "alice"}, Approve{Call: 9, Step: c.Step + 1, By: "alice"})
+	// An approval of the current step made now, one of the next made too
+	// early, and one of the current step made while the one before was.
+	return append(events, Approve{Call: 9, Step: c.Step, At: c.Step, By: "alice"},
+		Approve{Call: 9, Step: c.Step + 1, At: c.Step, By: "alice"}, Approve{Call: 9, Step: c.Step, At: c.Step - 1, By: "alice"})
 }
 
 // seeds are configurations the events alone never leave the machine in, but
@@ -415,15 +441,25 @@ func stepRules(s *fsmtest.Step[State, Event, *Context, Effect]) error {
 	return nil
 }
 
-// rowsHaveTheirRegionsNotes maps every commit to its audit row, and checks
-// that the row has all its notes, each under its own region, and that every
-// choice the machine went through said why. It also checks the one rule
-// that needs the context from before a microstep, which a commit has and a
-// Step doesn't: none from Breached moves on to a later step.
-func rowsHaveTheirRegionsNotes(_ context.Context, c *fsm.Commit[State, Event, *Context]) error {
+// commitRules are the rules checked on every commit: OnCommit takes one hook.
+func commitRules(ctx context.Context, c *fsm.Commit[State, Event, *Context]) error {
+	return errors.Join(noPromotionWhileBreached(c), rowsHaveTheirRegionsNotes(ctx, c))
+}
+
+// noPromotionWhileBreached: no microstep from Breached moves on to a later
+// step. It needs the context from before the microstep, which a commit has
+// and a Step doesn't.
+func noPromotionWhileBreached(c *fsm.Commit[State, Event, *Context]) error {
 	if !c.Start && slices.Contains(c.From.Leaves, Breached) && c.After.Step > c.Before.Step {
 		return fmt.Errorf("promoted to step %d while breached at %d", c.After.Step, c.Before.Step)
 	}
+	return nil
+}
+
+// rowsHaveTheirRegionsNotes maps every commit to its audit row, and checks
+// that the row has all its notes, each under its own region, and that every
+// choice the machine went through said why.
+func rowsHaveTheirRegionsNotes(_ context.Context, c *fsm.Commit[State, Event, *Context]) error {
 	row := rowOf(c)
 	want := map[State][]string{}
 	for _, n := range c.Notes {

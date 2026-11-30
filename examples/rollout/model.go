@@ -146,10 +146,14 @@ type Recover struct{}
 // Promote ends the current step's bake now, as if its timer had gone off.
 type Promote struct{ Call fsmactor.CallID }
 
-// Approve approves Step, so it may promote. By is who approved it.
+// Approve approves Step, so it may promote. By is who approved it, and At
+// the step that was current when they did. An approval counts only for the
+// step current when it was made: so one refused as too early stays refused,
+// however late it is replayed.
 type Approve struct {
 	Call fsmactor.CallID
 	Step int
+	At   int
 	By   string
 }
 
@@ -269,9 +273,10 @@ type SetWeight struct{ Attempt, Weight int }
 type Sample struct{ Seq int }
 
 // RollBack asks for the weight to be set to 0 and the canary deleted, once
-// the create and shift work cancelled on the way has returned. Its outcome
-// is a RolledBack.
-type RollBack struct{}
+// the create and shift work cancelled on the way has returned. Shifted says
+// whether any shift was ever asked for: before one, no traffic was sent, and
+// there is no weight to reset. Its outcome is a RolledBack.
+type RollBack struct{ Shifted bool }
 
 // StartTimer asks for a Timeout{Name, Gen} after After, replacing any timer
 // of that name still running.
@@ -508,6 +513,6 @@ func statusOf(v fsm.View[State], c *Context) Status {
 			st.Health = h
 		}
 	}
-	st.Approved = v.Is(Approved) && c.approved()
+	st.Approved = v.Is(Progressing) && c.approved()
 	return st
 }

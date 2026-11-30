@@ -28,7 +28,7 @@
    13m0s    promote: rollout: not promoted: health is not healthy
    14m0s  > approve step 3, as bob, too soon
    14m0s  Approve      Pending --Approve--> internal  => [Baking Degraded Pending]
-   14m0s    approve: rollout: not the current step: approved step 3, at step 2
+   14m0s    approve: rollout: not the current step: approved step 3, made at step 2, at step 2
    15m0s  Timeout      sample  => [Baking Degraded Pending]
    15m0s  Sampled      Health --Sampled--> Judge [bad sample] -> Degraded  => [Baking Degraded Pending]
    15m0s                 health: error rate 4.00% (limit 1.00%): 2 bad in a row

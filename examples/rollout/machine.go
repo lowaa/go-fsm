@@ -222,6 +222,10 @@ func guard(name string, fn func(c *Context, v fsm.View[State]) bool) guardT {
 
 // isBad says whether a sample is bad: an error rate over the limit, or no
 // sample at all, as a canary whose metrics can't be read can't be judged good.
+// counts says whether an approval counts: it approves the current step, and
+// was made while that step was current.
+func (c *Context) counts(a Approve) bool { return a.Step == c.Step && a.At == a.Step }
+
 func (c *Context) isBad(s Sampled) bool {
 	return s.Err != nil || s.ErrorRate > c.Policy.MaxErrorRate
 }
@@ -236,9 +240,9 @@ var (
 	sampleIsCurrent        = guardOn("sample is current", func(c *Context, ev Sampled) bool {
 		return ev.Seq == c.Sample && ev.Seq > c.Judged
 	})
-	approvesCurrent    = guardOn("step is current", func(c *Context, ev Approve) bool { return ev.Step == c.Step })
-	approvesApproved   = guardOn("step is current, and approved", func(c *Context, ev Approve) bool { return ev.Step == c.Step && c.approved() })
-	approvesUnapproved = guardOn("step is current, not approved", func(c *Context, ev Approve) bool { return ev.Step == c.Step && !c.approved() })
+	approvesCurrent    = guardOn("step is current", func(c *Context, ev Approve) bool { return c.counts(ev) })
+	approvesApproved   = guardOn("step is current, and approved", func(c *Context, ev Approve) bool { return c.counts(ev) && c.approved() })
+	approvesUnapproved = guardOn("step is current, not approved", func(c *Context, ev Approve) bool { return c.counts(ev) && !c.approved() })
 
 	breaches = guardOn("bad, and the limit's reached", func(c *Context, ev Sampled) bool {
 		return c.isBad(ev) && c.Bad+1 >= c.Policy.BreachAfter
@@ -247,11 +251,11 @@ var (
 	wasBad    = guard("the last was bad", func(c *Context, _ fsm.View[State]) bool { return c.Bad > 0 })
 
 	notHealthy = guard("Health not Healthy", func(_ *Context, v fsm.View[State]) bool { return !v.Is(Healthy) })
-	// awaitingApproval asks the context as well as the region: Approved can
-	// be left over from the step before, when the store refused the row of
-	// its reset and a restart came before the retry.
-	awaitingApproval = guard("gated, not approved", func(c *Context, v fsm.View[State]) bool {
-		return c.gated() && !(v.Is(Approved) && c.approved())
+	// awaitingApproval asks the context, not the region: Approved can be
+	// left over from the step before, when the store refused the row of its
+	// reset and a restart came before the retry.
+	awaitingApproval = guard("gated, not approved", func(c *Context, _ fsm.View[State]) bool {
+		return c.gated() && !c.approved()
 	})
 	lastStep = guard("no step after it", func(c *Context, _ fsm.View[State]) bool { return c.lastStep() })
 )
@@ -344,11 +348,11 @@ var (
 			o.Emit(Reply{Call: p.Call, Value: c.Weight})
 		}
 	})
-	rollBack = action("roll back", func(_ *Context, ev Event, o out) {
+	rollBack = action("roll back", func(c *Context, ev Event, o out) {
 		if a, ok := ev.(Abort); ok {
 			o.Note("rolling back: " + a.Reason)
 		}
-		o.Emit(RollBack{})
+		o.Emit(RollBack{Shifted: c.Step > 0})
 	})
 	rolledBack = action("rolled back", func(c *Context, ev Event, o out) {
 		if err := ev.(RolledBack).Err; err != nil {
@@ -451,6 +455,6 @@ func dropPromoting(err error) actionT {
 func refuseApproval(err error) actionT {
 	return action("refuse approval", func(c *Context, ev Event, o out) {
 		a := ev.(Approve)
-		o.Emit(Reply{Call: a.Call, Err: fmt.Errorf("%w: approved step %d, at step %d", err, a.Step, c.Step)})
+		o.Emit(Reply{Call: a.Call, Err: fmt.Errorf("%w: approved step %d, made at step %d, at step %d", err, a.Step, a.At, c.Step)})
 	})
 }
