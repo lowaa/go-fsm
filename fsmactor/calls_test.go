@@ -3,6 +3,8 @@ package fsmactor
 import (
 	"context"
 	"fmt"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -307,4 +309,37 @@ func TestCallAs(t *testing.T) {
 	_, err = CallAs[fmt.Stringer](ctx, r.a, callOf(kAsk, "z"))
 	require.ErrorIs(t, err, ErrReplyType)
 	assert.Contains(t, err.Error(), "string, not fmt.Stringer")
+}
+
+// A reply goes out last: the caller isn't answered until the step's other
+// effects, emitted after the reply, have run, nor until AfterEvent has. The
+// test reads the call's reply channel itself, so nothing races it.
+func TestAReplyWaitsForItsStepsEffects(t *testing.T) {
+	r := newRig(t)
+	var armed atomic.Bool
+	entered, gate := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	open := func() { once.Do(func() { close(gate) }) }
+	// Cleanups run last-registered first, so a failed check opens the gate
+	// before the rig's Close waits for the loop.
+	r.after = func(context.Context, fsm.View[st], *tctx, *workT) {
+		if armed.CompareAndSwap(true, false) {
+			close(entered)
+			<-gate
+		}
+	}
+	r.run()
+	t.Cleanup(open)
+	q, err := r.a.send(context.Background(), callOf(kAsk, "then block"), nil)
+	require.NoError(t, err)
+	recv(t, r.runner.blocked, "the effect after the reply, running")
+	none(t, q.replies, "the answer, while the step's effect runs")
+	armed.Store(true)
+	r.unblock()
+	recv(t, entered, "AfterEvent")
+	none(t, q.replies, "the answer, before AfterEvent is done")
+	open()
+	v, err := q.wait(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, "re:then block", v)
 }

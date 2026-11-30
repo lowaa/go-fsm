@@ -14,8 +14,10 @@ import (
 type CallID uint64
 
 // Replier is an effect that answers a call. The actor routes it to the caller
-// waiting on id, and doesn't give it to the Runner. A reply for an id that is
-// unknown, or already answered, is discarded.
+// waiting on id, and doesn't give it to the Runner. It delivers it last, once
+// the step's other effects have gone to the Runner and AfterEvent has run, so
+// a caller never sees its answer before what came before it. A reply for an
+// id that is unknown, or already answered, is discarded.
 type Replier interface {
 	Reply() (id CallID, value any, err error)
 }
@@ -39,6 +41,10 @@ type openCall struct {
 	replies   chan reply
 	deferred  bool
 	abandoned bool
+	// claimed is set once a step's reply has decided the answer, which is
+	// delivered at the end of the step: nothing else may answer or drop the
+	// call then, but its caller may still give up.
+	claimed bool
 }
 
 // calls are the open calls, by id. Everything that answers a call goes
@@ -91,6 +97,41 @@ func (c *calls) remove(id CallID) bool {
 	return ok
 }
 
+// claim decides a call's answer now, so nothing else can answer or drop
+// it, and returns the reply to deliver once the step's effects have run; nil
+// when the call isn't open, or is already claimed. The call stays open, so
+// its caller can still give up.
+func (c *calls) claim(id CallID, value any, err error) *claimed {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	oc, ok := c.open[id]
+	if !ok || oc.claimed {
+		return nil
+	}
+	oc.claimed = true
+	return &claimed{calls: c, id: id, oc: oc, r: reply{value: value, err: err}}
+}
+
+// claimed is a reply decided but not yet delivered.
+type claimed struct {
+	calls *calls
+	id    CallID
+	oc    *openCall
+	r     reply
+}
+
+// deliver hands the reply over, unless the caller has given up. The channel
+// has room for it, and nothing else sends on it, as the call was claimed.
+func (cl *claimed) deliver() {
+	c := cl.calls
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.open[cl.id] == cl.oc {
+		delete(c.open, cl.id)
+		cl.oc.replies <- cl.r
+	}
+}
+
 func (c *calls) answer(id CallID, value any, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -98,7 +139,7 @@ func (c *calls) answer(id CallID, value any, err error) {
 }
 
 func (c *calls) answerLocked(id CallID, r reply) {
-	if oc, ok := c.open[id]; ok {
+	if oc, ok := c.open[id]; ok && !oc.claimed {
 		delete(c.open, id)
 		oc.replies <- r
 	}
@@ -118,9 +159,9 @@ func (c *calls) settle(id CallID, err error) {
 func (c *calls) deferral(id CallID) {
 	c.mu.Lock()
 	oc, ok := c.open[id]
-	gone := ok && oc.abandoned && !c.closed
+	gone := ok && !oc.claimed && oc.abandoned && !c.closed
 	switch {
-	case !ok:
+	case !ok, oc.claimed: // a claimed call is answered: there's nothing to defer
 	case c.closed:
 		c.answerLocked(id, reply{err: ErrDropped})
 	case oc.abandoned:
@@ -139,11 +180,15 @@ func (c *calls) deferral(id CallID) {
 func (c *calls) giveUp(id CallID) bool {
 	c.mu.Lock()
 	oc, ok := c.open[id]
-	gone := ok && oc.deferred
+	gone := ok && oc.deferred && !oc.claimed
 	switch {
 	case !ok:
 		c.mu.Unlock()
 		return false
+	case oc.claimed:
+		// Its answer is decided but waits for the step's effects: the caller
+		// needn't, and the delivery finds it gone.
+		delete(c.open, id)
 	case gone:
 		// No reply will reach anyone, so forget it now.
 		delete(c.open, id)

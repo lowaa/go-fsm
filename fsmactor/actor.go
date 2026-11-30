@@ -45,7 +45,7 @@ type Config[State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.Cloner[Ctx]
 	Abandoned func(id CallID) (Event, bool)
 	// AfterEvent runs on the actor after each event: once the Runner has had
 	// its effects and scoped work of states exited has been cancelled, and
-	// before the call's default reply, so a caller that reads what it
+	// before any reply, so a caller that reads what it
 	// published sees its own event. It is for the owner to publish a status
 	// others read without queuing, to log the event's outcome, and to
 	// schedule its own work through h.Work, such as a Later. It must not
@@ -241,41 +241,71 @@ func (a *Actor[S, K, E, C, F]) runBetween(ctx context.Context, env *envelope[E])
 }
 
 // settle does everything after the machine has handled env, in the design's
-// order: route the replies and deferrals, run the other effects, cancel the
-// scoped work of states that were exited, hold a refused commit's events,
-// run AfterEvent, then give the call its default reply. AfterEvent comes
-// before the reply, so a caller that reads what it published after its Call
-// sees its own event.
+// order: decide the replies and note the deferrals, run the other effects,
+// cancel the scoped work of states that were exited, hold a refused commit's
+// events, run AfterEvent, then answer: the decided replies, and the call's
+// default reply. AfterEvent comes before every answer, so a caller that reads
+// what it published after its Call sees its own event.
 func (a *Actor[S, K, E, C, F]) settle(ctx context.Context, env *envelope[E], res *fsm.Result[E, F], err error, start bool) {
-	a.effects(ctx, res.Effects)
+	// The replies are decided as the effects are routed, before anything
+	// runs, so nothing after can answer or drop their calls; they are
+	// delivered once the rest is done, so no caller sees one before the
+	// effects that precede it have gone to the Runner, or before AfterEvent.
+	// The deferred delivery is for a panic with the owner recovering, in an
+	// effect's Reply or Defer, the Runner or AfterEvent: a decided reply
+	// still reaches its caller. So it's set up before routing, which adds to
+	// replies as it claims each one.
+	var replies []*claimed
+	delivered := false
+	deliver := func() {
+		if !delivered {
+			delivered = true
+			for _, r := range replies {
+				r.deliver()
+			}
+		}
+	}
+	defer deliver()
+	rest := a.route(res.Effects, &replies)
+	a.run(ctx, rest)
 	a.work.cancelExited(a.m.Is)
 	answered, retrying := a.hold(env, res, err)
 	if !retrying {
 		a.refusals = 0 // the next outage starts from Retry.After
 	}
 	a.afterEvent(ctx, &Handled[S, E, C]{Event: env.ev, Err: err, Held: retrying, Start: start})
+	deliver()
 	if !answered {
 		a.answer(env, err)
 	}
 }
 
-func (a *Actor[S, K, E, C, F]) effects(ctx context.Context, effects []F) {
-	var rest []F
+// route claims the replies, adding each to replies as it does, and notes
+// the deferrals, in the order they came. It returns the effects for the
+// Runner.
+func (a *Actor[S, K, E, C, F]) route(effects []F, replies *[]*claimed) (rest []F) {
 	for _, f := range effects {
 		switch v := any(f).(type) {
 		case Replier:
 			id, value, err := v.Reply()
-			a.calls.answer(id, value, err)
+			if r := a.calls.claim(id, value, err); r != nil {
+				*replies = append(*replies, r)
+			}
 		case Deferrer:
 			a.calls.deferral(v.Defer())
 		default:
 			rest = append(rest, f)
 		}
 	}
+	return rest
+}
+
+// run hands the effects to the Runner, in order.
+func (a *Actor[S, K, E, C, F]) run(ctx context.Context, effects []F) {
 	if a.cfg.Runner == nil {
 		return
 	}
-	for _, f := range rest {
+	for _, f := range effects {
 		a.cfg.Runner.Run(ctx, f, a.work)
 	}
 }

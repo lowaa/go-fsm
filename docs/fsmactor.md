@@ -180,12 +180,14 @@ Type parameters have descriptive names in declarations, as godoc shows them, and
 
 1. Skip it if it's withdrawn.
 2. `Fire` it.
-3. Route the reply and deferral effects.
+3. Note the deferral effects, and decide the replies: a call a reply answers is answered from then on, so nothing later in the event (`Close`, a held retry) can drop or change it, though the reply itself waits. Its caller can still give up, as `Call`'s ctx bounds the wait, and gets `ErrAbandoned`.
 4. Hand the other effects to the `Runner`, in order.
 5. Cancel scoped work whose state was exited.
 6. Hold the events of a refused commit, with `Retry` set.
 7. Run `AfterEvent`.
-8. Settle the call's default reply.
+8. Deliver the decided replies, in order, then the call's default reply. The delivery is deferred, so it happens even if the `Runner` or `AfterEvent` panics and the owner recovers.
+
+A caller is answered only after the step's effects have gone to the `Runner` and `AfterEvent` has run, whether by a `Replier` or by default: an answer never overtakes the effects that come before it, such as a delivery the same step emits. So a `Runner` effect must not wait for something its caller does only after its `Call` returns: that now deadlocks.
 
 The `Runner` runs on the actor's goroutine, so effects are handled in the order the machine produced them, and quick ones (stopping a timer, queuing a message) need no goroutine. Slow ones go through `w.Go`.
 
@@ -196,7 +198,7 @@ The `Runner` runs on the actor's goroutine, so effects are handled in the order 
 - **The default reply:** when the `Fire` for a call's event finishes, the call is answered by default with its error (`nil`, or e.g. `ErrUnhandled` with the event's kind and leaves) and no value. That happens unless a `Replier` answered it, or a `Deferrer` effect named it. Simple calls need no reply effect at all.
 - **Deferred calls** stay open until a `Replier` answers them, or `Close` answers them with `ErrDropped`. The default reply never fires early.
 - **A caller who gives up** before the actor begins its event withdraws it: it's never fired (unless it's durable), and the caller gets `ErrWithdrawn`. Once begun, the event runs to completion, and the caller gets `ErrAbandoned` wrapping `ctx.Err()`, so it can tell "never ran" from "ran, and I stopped waiting". A late reply is discarded.
-- **An abandoned deferred call reaches the machine.** When the caller of a deferred call gives up, the actor posts the event `Config.Abandoned` makes for its id. The machine can then unwind work begun for it: an attach that was waiting for a conversation to stop releases its lease and hands back.
+- **An abandoned deferred call reaches the machine.** When the caller of a deferred call gives up, the actor posts the event `Config.Abandoned` makes for its id. The machine can then unwind work begun for it: an attach that was waiting for a conversation to stop releases its lease and hands back. Not when a step has already decided its answer, which is only waiting for that step's effects: the call is answered, so there's nothing to unwind, and the caller just gets `ErrAbandoned`.
 
 ### Durable events
 
@@ -218,7 +220,7 @@ The `Runner` runs on the actor's goroutine, so effects are handled in the order 
 
 ### Status
 
-`Config.AfterEvent` runs on the actor after each event, with the view and the context, for the owner to copy what others read into an atomically readable status. Reading it then never waits behind a busy mailbox: slop-bot's `agents list` reads every agent. It runs before the call's default reply, so a caller that reads the status after its `Call` sees its own event. `Inspect` queues like an event, for tests and rare queries.
+`Config.AfterEvent` runs on the actor after each event, with the view and the context, for the owner to copy what others read into an atomically readable status. Reading it then never waits behind a busy mailbox: slop-bot's `agents list` reads every agent. It runs before every reply, so a caller that reads the status after its `Call` sees its own event. `Inspect` queues like an event, for tests and rare queries.
 
 ### The owner's own work
 
@@ -268,7 +270,7 @@ The design above was silent on these, or, in two places, couldn't be built as wr
 
 **A departure: `Work` and `Runner` take `Ctx`.** `Later`'s `fn` gets the context, so `Work` needs `Ctx` among its type parameters: `Work[State, Event, Ctx]`. A `Runner` is given a `*Work`, so it takes `Ctx` too: `Runner[State, Event, Ctx, Effect]`.
 
-**`AfterEvent`'s place.** It runs after the `Runner` has had the event's effects and scoped work of exited states has been cancelled, as `Publish` did, so it sees work the event started and stopped. It also runs after a refused commit's events are held, so `Handled.Held` can say so. And it runs before the call's default reply, so a caller that reads what it published after its `Call` returns sees its own event. An explicit `Replier` is still answered earlier, in step 3, before the `Runner` runs. A caller answered that way may read the status before `AfterEvent` has updated it.
+**`AfterEvent`'s place.** It runs after the `Runner` has had the event's effects and scoped work of exited states has been cancelled, as `Publish` did, so it sees work the event started and stopped. It also runs after a refused commit's events are held, so `Handled.Held` can say so. And it runs before every reply, so a caller that reads what it published after its `Call` returns sees its own event.
 
 **`GoScoped` is for the actor's goroutine.** It is meant for the `Runner`, `AfterEvent` and a `Later`. The actor checks the scopes after each event, after `AfterEvent`, and after each `Later` (and `Inspect`), so scoped work started there for a scope that isn't active is cancelled as soon as they return. Started from any other goroutine, such as from inside `w.Go` work, it is checked only at the actor's next event, `AfterEvent` or `Later`, since the machine can be read only on the actor's goroutine.
 
@@ -280,7 +282,7 @@ The design above was silent on these, or, in two places, couldn't be built as wr
 
 **Calls and replies**
 - **A `CallID` from a previous actor never matches.** Each actor starts its ids at a random 64-bit value (from `crypto/rand`), not at 1. An owner keeps a deferred call's id in the context, and the commit hook saves it, so after a restart a restored context can still name a call of the old actor. With ids that restarted at 1, a reply the machine then sends for it would reach an unrelated caller of the new actor; now it names no call, and is discarded.
-- **The routing is two passes** over the result's effects: every `Replier` and `Deferrer` first, then the rest to the `Runner`. A value that is both is a `Replier`. A `Deferrer` naming an unknown or answered call is ignored. A reply in the same `Fire` as its deferral answers the call.
+- **The routing is two passes** over the result's effects: every `Replier` and `Deferrer` first, then the rest to the `Runner`. The replies are delivered last, after `AfterEvent` (step 8). A value that is both is a `Replier`. A `Deferrer` naming an unknown or answered call is ignored. A reply in the same `Fire` as its deferral answers the call.
 - **A durable call whose caller gives up while it's still queued** gets `ErrAbandoned`, not `ErrWithdrawn`: it will run. If it later defers, the actor posts its `Abandoned` event then.
 - **`ErrWithdrawn` and `ErrAbandoned` wrap `ctx.Err()`,** so `errors.Is(err, context.DeadlineExceeded)` works too.
 - **`Config.Abandoned` runs on the actor's goroutine.** The caller giving up queues a note, and the actor makes the event when it takes the note. So no owner code runs on a caller's goroutine.
@@ -353,3 +355,5 @@ From the user, 2026-11-29:
 - **`TestRandomInterleavings` keeps its sleeps.** They only vary the interleavings; every assertion waits on channels and locks, not on time. It's kept as long as it stays fast: about 1.5s, or 3s under `-race`. It's also why `fsmactor`'s coverage varies a little between runs, so its coverage baseline isn't pruned upward from one run.
 - **Retries back off,** by `RetryPolicy.Factor` up to `Max`, starting again from `After` once an event goes through (v0.4).
 - **`After` and `Later` return a `Pending`,** whose `Stop` cancels the timer (v0.4). A stopped timer still needs the machine's stale-timeout guard, as `Stop` can lose the race.
+
+**A change, from slop-bot, approved by the user (v0.6.2): an explicit reply waits for its step's effects.** A `Replier` used to be answered in step 3, before the `Runner` had the step's other effects, so a caller could see its answer before a delivery the same step emitted had been handed off, as slop-bot's hand-back did under load. Replies now go out in step 8 with the default one, so every answer follows its step's effects and `AfterEvent`.
