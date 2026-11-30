@@ -8,9 +8,9 @@ import (
 // Complete fills in a partial snapshot: every composite, and every region of
 // a parallel state, that has no active leaf gets its default entry, worked
 // out as Start would but with no action run. A deep history record is filled
-// in the same way, inside its parent, so a snapshot saved before a region was
-// added completes whole. A shallow record names one child, so is kept as
-// given. The records are then checked as Restore checks them. It errors,
+// in the same way, inside its parent, and comes back in document order, so a
+// snapshot saved before a region was added completes whole. A shallow record
+// names one child, so is kept as given. The records are then checked as Restore checks them. It errors,
 // wrapping ErrInvalidSnapshot, on what it can't complete: an unknown state, a
 // state that isn't a leaf, two leaves in one composite, or a bad record.
 // The result is for Restore, which stays strict.
@@ -36,6 +36,9 @@ func (d *Definition[S, K, E, C, F]) Complete(snap *Snapshot[S]) (*Snapshot[S], e
 	// reports the same one.
 	for _, p := range d.byOrder(deep) {
 		pid := d.states[p].id
+		if err := d.allWithin(snap.History[pid], p); err != nil {
+			return nil, fmt.Errorf("%w: deep record for %v: %w", ErrInvalidSnapshot, pid, err)
+		}
 		if out.History[pid], err = d.fill(snap.History[pid], p); err != nil {
 			return nil, fmt.Errorf("%w: deep record for %v: %w", ErrInvalidSnapshot, pid, err)
 		}
@@ -46,6 +49,17 @@ func (d *Definition[S, K, E, C, F]) Complete(snap *Snapshot[S]) (*Snapshot[S], e
 		return nil, fmt.Errorf("%w: %w", ErrInvalidSnapshot, err)
 	}
 	return out, nil
+}
+
+// allWithin rejects a known state outside top before fill sees it, which
+// would report the clash it makes above top rather than where it is.
+func (d *Definition[S, K, E, C, F]) allWithin(ids []S, top int) error {
+	for _, id := range ids {
+		if i, ok := d.index[id]; ok && !d.within(i, top) {
+			return fmt.Errorf("%v isn't inside %v", id, d.states[top].id)
+		}
+	}
+	return nil
 }
 
 // fill returns leaves with the default entry of every composite and region

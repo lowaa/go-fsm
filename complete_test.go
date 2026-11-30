@@ -275,8 +275,51 @@ func TestCompleteFillsDeepRecords(t *testing.T) {
 			assert.Equal(t, tt.rec, in.History[tt.parent], "the given record is left alone")
 			_, err = def.Restore(&tctx{}, got, nil)
 			require.NoError(t, err, "the result passes Restore")
+			assert.Equal(t, historyLanding(def, tt.parent, tt.rec), got.History[tt.parent],
+				"what entering through the history state would enter")
 		})
 	}
+}
+
+// historyLanding is the leaves inside parent that the engine enters through
+// its deep history state with rec as the record.
+func historyLanding(def *tdef, parent string, rec []string) []string {
+	p := def.index[parent]
+	var ids []int
+	for _, id := range rec {
+		ids = append(ids, def.index[id])
+	}
+	e := newEntry(def, map[int][]int{p: ids})
+	e.history(def.states[def.states[p].deepH])
+	var out []string
+	for _, i := range e.order() {
+		if def.states[i].typ == Leaf && def.inside(i, p) {
+			out = append(out, def.states[i].id)
+		}
+	}
+	return out
+}
+
+func TestCompleteSortsADeepRecord(t *testing.T) {
+	def := define(t, histNested())
+	got, err := def.Complete(&Snapshot[string]{Leaves: []string{"Out"}, History: map[string][]string{"Root": {"m2", "q2b", "q1a"}}})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"q1a", "q2b", "m2"}, got.History["Root"], "in document order, as Restore keeps it")
+}
+
+// A parent with both kinds keeps the deep record, which is filled.
+func TestCompleteFillsTheRecordOfAParentWithBoth(t *testing.T) {
+	s := histNested()
+	s.States = append(s.States, tstate{ID: "R1S", Parent: "R1", Type: ShallowHistory})
+	s.Transitions = append(s.Transitions, ttrans{From: "Out", On: "r1s", To: "R1S"})
+	def := define(t, s)
+	got, err := def.Complete(&Snapshot[string]{Leaves: []string{"Out"}, History: map[string][]string{"R1": {"q1b"}}})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"q1b", "q2a"}, got.History["R1"])
+	m, err := def.Restore(&tctx{}, got, nil)
+	require.NoError(t, err)
+	fire(t, m, "r1s")
+	assert.Equal(t, []string{"q1a", "q2a", "m1"}, m.Configuration(), "the shallow one enters the recorded child, Q, by default")
 }
 
 // Filling a record is what entering through its history state then does:
@@ -306,7 +349,8 @@ func TestCompleteRejectsDeepRecords(t *testing.T) {
 	}{
 		"two leaves in one composite": {[]string{"q1a", "q1b"}, "two active children"},
 		"an unknown state":            {[]string{"nope"}, "isn't a state"},
-		"a leaf outside its parent":   {[]string{"m1"}, "isn't inside"},
+		"a leaf outside its parent":   {[]string{"m1"}, "m1 isn't inside R1"},
+		"one that clashes above it":   {[]string{"a1", "Out"}, "Out isn't inside R1"},
 		"empty":                       {[]string{}, "no active leaves"},
 	} {
 		t.Run(name, func(t *testing.T) {

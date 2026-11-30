@@ -25,6 +25,10 @@ func TestCompleteFillsInTheHistoryOfAnOlderRow(t *testing.T) {
 		Leaves:  []State{Paused},
 		History: map[State][]State{Rollout: {Baking, Degraded}},
 	}}
+	got, err := NewDefinition().Complete(old.Snapshot)
+	require.NoError(t, err)
+	assert.Equal(t, []State{Baking, Degraded, Pending}, got.History[Rollout])
+
 	m, err := restore(NewDefinition(), roundTrip(t, old), nil)
 	require.NoError(t, err)
 	assert.Equal(t, []State{Paused}, m.Configuration())

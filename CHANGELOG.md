@@ -5,7 +5,7 @@ What each release changed. A **breaking** change says how to move to it. Before 
 ## Unreleased
 
 ### Changed
-- **`Complete` fills in deep history records,** as it does the leaves. A snapshot saved before a definition gained a region lacks it in its deep records too, and `Complete` used to reject it. Each record now gets the missing region's default, inside its parent; shallow records are kept as given, and `Restore` stays strict. A snapshot that completed before completes the same.
+- **`Complete` fills in deep history records,** as it does the leaves. A snapshot saved before a definition gained a region lacks it in its deep records too, and `Complete` used to reject it. Each record now gets the missing region's default, inside its parent; shallow records are kept as given, and `Restore` stays strict. A snapshot that completed before completes to the same states, but a deep record now comes back in document order, as `Restore` keeps it, not as given. A snapshot with several bad records may report a different one first.
 - **`fsmslog` logs the choice branches taken,** with the transition that took them: `Idle --go--> Pick [busy]`. A transition with no choice logs as before.
 - **`Taken.To`'s doc says where a re-entry through history landed:** in `Microstep.To` and `Commit.After`. `To` stays the history state.
 
