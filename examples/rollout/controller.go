@@ -1,0 +1,270 @@
+package rollout
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/lowaa/go-fsm"
+	"github.com/lowaa/go-fsm/fsmactor"
+)
+
+// Config is what a Controller needs. Plan, Cluster, Metrics and Audit are
+// required.
+type Config struct {
+	Plan    Plan
+	Cluster Cluster
+	Metrics Metrics
+	Audit   AuditStore
+	// Policy's zero fields take their DefaultPolicy values.
+	Policy Policy
+	// Clock defaults to SystemClock.
+	Clock Clock
+	// Retry is how a move the audit store refused is retried: by default
+	// after a second, doubling while the store stays down, up to 30 seconds.
+	Retry *fsmactor.RetryPolicy
+	// From, if set, is the audit row to restart from, such as the store's
+	// last. The controller then carries on where that row left the rollout,
+	// and Plan and Policy come from the row.
+	From *Row
+	// Observer, if set, is told of every microstep beside the controller's
+	// own observer, such as an fsmslog.Observer.
+	Observer fsm.Observer[State, Event]
+	Logger   *slog.Logger
+	// Processed, if set, is called by the actor after each event, once its
+	// effects have been started. Tests use it to know where the actor is.
+	Processed func(Report)
+}
+
+// DefaultRetry is the Retry a Config without one gets.
+var DefaultRetry = fsmactor.RetryPolicy{After: time.Second, Factor: 2, Max: 30 * time.Second}
+
+// Report is one event the actor handled. Start is set, and Event nil, for
+// the machine's own start, or for a restored machine, the actor finding it
+// started: it comes first, before any event. Err is nil, or the audit
+// store's refusal (fsm.ErrCommit) that made the actor hold the event for a
+// retry. Ignored is true when the machine dropped the event on purpose, as it
+// does a stale outcome, and moved nowhere. Work is how many pieces of work
+// the event started, each of which reports back with an event of its own
+// unless it's cancelled.
+type Report struct {
+	Start   bool
+	Event   Event
+	Err     error
+	Ignored bool
+	Work    int
+}
+
+func (c *Config) withDefaults() *Config {
+	d := *c
+	d.Policy = c.Policy.withDefaults()
+	if d.Clock == nil {
+		d.Clock = SystemClock{}
+	}
+	if d.Retry == nil {
+		r := DefaultRetry
+		d.Retry = &r
+	}
+	if d.Logger == nil {
+		d.Logger = slog.New(slog.DiscardHandler)
+	}
+	return &d
+}
+
+func (p Policy) withDefaults() Policy {
+	d := DefaultPolicy
+	if p.Bake != 0 {
+		d.Bake = p.Bake
+	}
+	if p.SampleEvery != 0 {
+		d.SampleEvery = p.SampleEvery
+	}
+	if p.MaxErrorRate != 0 {
+		d.MaxErrorRate = p.MaxErrorRate
+	}
+	if p.BreachAfter != 0 {
+		d.BreachAfter = p.BreachAfter
+	}
+	return d
+}
+
+type actor = fsmactor.Actor[State, Kind, Event, *Context, Effect]
+
+// Controller runs one rollout. The machine decides, and an fsmactor runs it:
+// one goroutine, the only one that touches the machine, takes the events from
+// a mailbox and hands the effects to the runner.
+type Controller struct {
+	cfg    *Config
+	actor  *actor
+	runner *runner
+
+	// dropped and moved say, for Processed, whether the machine dropped an
+	// event on purpose and whether a microstep committed while it handled
+	// the event in hand, as its observer saw. An event that moved the
+	// machine can still raise one that is dropped, so the two are kept
+	// apart. Only the actor touches them.
+	dropped, moved bool
+
+	statusMu sync.Mutex
+	status   Status
+
+	// fatal is a failure no retry mends, which ends Run. Only the actor
+	// writes it, before it stops the actor.
+	fatal error
+}
+
+// New makes a controller, for a new rollout or, with Config.From, one
+// restarted from its audit log. Call Run to start it.
+func New(cfg *Config) (*Controller, error) {
+	if cfg.Cluster == nil || cfg.Metrics == nil || cfg.Audit == nil {
+		return nil, errors.New("rollout: Config needs a Cluster, Metrics and an Audit store")
+	}
+	c := cfg.withDefaults()
+	ctl := &Controller{cfg: c, runner: newRunner(c)}
+	m, err := ctl.machine()
+	if err != nil {
+		return nil, err
+	}
+	audit := &auditor{store: c.Audit, log: c.Logger}
+	m.OnCommit(audit.commit)
+	ctl.status = Status{Phase: PhaseIdle}
+	if c.From != nil {
+		ctl.status = statusOf(m, m.Context())
+	}
+	ctl.actor = fsmactor.New(&fsmactor.Config[State, Kind, Event, *Context, Effect]{
+		Machine: m, Runner: ctl.runner, Clock: c.Clock, Retry: c.Retry,
+		OnError: ctl.onError, AfterEvent: ctl.afterEvent,
+	})
+	if c.From != nil {
+		// Queued before Run, so it is the restored machine's first event.
+		if err := ctl.post(Recover{}); err != nil {
+			return nil, err
+		}
+	}
+	return ctl, nil
+}
+
+func (ctl *Controller) machine() (*Machine, error) {
+	opts := &fsm.Options[State, Event]{Observer: fsm.Observers((*observer)(ctl), ctl.cfg.Observer)}
+	def := NewDefinition()
+	if ctl.cfg.From != nil {
+		return restore(def, ctl.cfg.From, opts)
+	}
+	if err := ctl.cfg.Plan.Validate(); err != nil {
+		return nil, err
+	}
+	return def.New(NewContext(&ctl.cfg.Plan, &ctl.cfg.Policy), opts), nil
+}
+
+// Start begins the rollout. It returns once the event is queued, and fails
+// only once the controller has stopped. Pause, Resume and Abort do likewise.
+func (ctl *Controller) Start() error { return ctl.post(Start{}) }
+
+// Pause stops the rollout where it is: its timers stop, and the work in
+// flight is cancelled.
+func (ctl *Controller) Pause() error { return ctl.post(Pause{}) }
+
+// Resume goes back to exactly where Pause left the rollout. The bake starts
+// over.
+func (ctl *Controller) Resume() error { return ctl.post(Resume{}) }
+
+// Abort rolls the rollout back.
+func (ctl *Controller) Abort(reason string) error { return ctl.post(Abort{Reason: reason}) }
+
+func (ctl *Controller) post(ev Event) error { return ctl.actor.Post(context.Background(), ev) }
+
+// Promote ends the current step's bake now. It returns the weight of the
+// step it promoted to, once that weight is set, or for the last step, the
+// weight it finished at. A step that may not promote yet is ErrNotPromoted,
+// with the reason; the bake then starts over, as it does when its timer ends
+// with the step still waiting. ctx bounds the wait: given up, the promotion
+// still goes ahead.
+func (ctl *Controller) Promote(ctx context.Context) (int, error) {
+	return fsmactor.CallAs[int](ctx, ctl.actor, func(id fsmactor.CallID) Event { return Promote{Call: id} })
+}
+
+// Approve approves step, so it may promote, as approved by by. The caller
+// stores the approval before it calls, and replays it after a restart: so
+// the call is durable, and its caller giving up doesn't withdraw it. An
+// approval for a step other than the current one is ErrNotCurrent.
+func (ctl *Controller) Approve(ctx context.Context, step int, by string) error {
+	_, err := ctl.actor.Call(ctx, func(id fsmactor.CallID) Event {
+		return Approve{Call: id, Step: step, By: by}
+	}, fsmactor.Durable())
+	return err
+}
+
+// Status is the latest status, as of the last event the actor handled.
+func (ctl *Controller) Status() Status {
+	ctl.statusMu.Lock()
+	defer ctl.statusMu.Unlock()
+	return ctl.status
+}
+
+// Run is the controller's loop. It returns when ctx is done, after Close, or
+// when the machine fails in a way that no retry mends. Work it started may
+// still be finishing, a rollback above all, which is owed: Close is what
+// waits for it, within a bound.
+func (ctl *Controller) Run(ctx context.Context) error {
+	err := ctl.actor.Run(ctx)
+	// fatal was written on the actor's goroutine, which is Run's own.
+	if ctl.fatal != nil {
+		return ctl.fatal
+	}
+	return err
+}
+
+// Close stops the controller, and waits for the work it started until ctx is
+// done. A rollback already under way is owed, so it carries on, under a
+// context that ends with ctx: a cluster that never answers can't hold Close
+// for longer. Its error is fsmactor's ErrCloseTimeout when ctx ran out.
+func (ctl *Controller) Close(ctx context.Context) error {
+	return ctl.actor.Close(ctx)
+}
+
+// onError is an event's failure that no retry mends: only a refused commit
+// is expected, and that is held for the retry. Anything else means the
+// definition is wrong, so it ends Run.
+func (ctl *Controller) onError(ev Event, err error) {
+	if ctl.fatal == nil {
+		ctl.fatal = fmt.Errorf("rollout: fire %v: %w", ev.Kind(), err)
+	}
+	// Stop, not Close: this is the actor's own goroutine.
+	ctl.actor.Stop()
+}
+
+// afterEvent publishes the status and reports the step.
+func (ctl *Controller) afterEvent(_ context.Context, h *handled) {
+	st := statusOf(h.View, h.Ctx)
+	ctl.statusMu.Lock()
+	ctl.status = st
+	ctl.statusMu.Unlock()
+	ignored := ctl.dropped && !ctl.moved
+	ctl.dropped, ctl.moved = false, false
+	started := ctl.runner.takeStarted()
+	if ctl.cfg.Processed == nil {
+		return
+	}
+	r := Report{Start: h.Start, Ignored: ignored, Work: started}
+	if !h.Start {
+		r.Event = h.Event
+	}
+	if h.Held {
+		r.Err = h.Err
+	}
+	ctl.cfg.Processed(r)
+}
+
+// observer records, for Processed, whether the machine ignored the event.
+type observer Controller
+
+func (o *observer) Microstep(*fsm.Microstep[State, Event]) { o.moved = true }
+
+func (o *observer) Dropped(d *fsm.Drop[State, Event]) {
+	if !d.Unhandled {
+		o.dropped = true
+	}
+}
