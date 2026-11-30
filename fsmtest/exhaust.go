@@ -670,10 +670,15 @@ func (x *explorer[S, K, E, C, F]) reportFallback(o outcome[S, C, F], src source[
 }
 
 // fallbacks makes the options a worker fires with: the owner's Observer, if
-// any, and a fallbackCheck of the worker's own.
+// any, and a fallbackCheck of the worker's own when the definition has kinds
+// that could take a fallback. Watching makes every microstep build its move,
+// which costs a machine without such kinds a third of its exploration for
+// nothing.
 func (x *explorer[S, K, E, C, F]) fallbacks() *fallbackCheck[S, E] {
-	fb := &fallbackCheck[S, E]{inside: x.def.Inside}
-	fb.opts = &fsm.Options[S, E]{Observer: fsm.Observers(x.observer, fb)}
+	fb := &fallbackCheck[S, E]{inside: x.def.Inside, opts: x.opts}
+	if len(x.def.Fallbacks()) > 0 {
+		fb.opts = &fsm.Options[S, E]{Observer: fsm.Observers(x.observer, fb)}
+	}
 	return fb
 }
 
