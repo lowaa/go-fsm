@@ -1,0 +1,189 @@
+package fsmactor
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/lowaa/go-fsm"
+)
+
+// Regression tests for delivering replies after their step's effects: each
+// scenario is one where a reply decided in the step must still reach its
+// caller, though something else could act on the call before delivery.
+// They came from a review's probes of the first version of the change.
+
+const (
+	pReplyDefer     kind = iota + 100 // defer, reply, block
+	pReplyChain                       // reply, block, raise note arg+"+"
+	pPanic                            // reply, then AfterEvent panics
+	pReplyThenDefer                   // reply, then defer
+	pHold                             // defer, keep id
+	pAnswerBlock                      // reply to the kept id, block
+)
+
+func replyOrderDef(t *testing.T) *fsm.Definition[st, kind, event, *tctx, any] {
+	t.Helper()
+	def, err := fsm.Define(&fsm.Spec[st, kind, event, *tctx, any]{
+		Root: root,
+		States: []fsm.StateSpec[st, event, *tctx, any]{
+			{ID: root, Type: fsm.Composite, Initial: idle},
+			{ID: idle, Parent: root},
+			{ID: busy, Parent: root},
+		},
+		Transitions: []trans{
+			internal(kNote, "log", logArg),
+			{From: idle, On: kBegin, To: busy},
+			{From: busy, On: kQuit, To: idle, Do: do("unwind", func(c *tctx, ev event, _ outT) {})},
+			internal(pReplyDefer, "rd", func(_ *tctx, ev event, o outT) {
+				o.Emit(deferFx{id: ev.id})
+				o.Emit(replyFx{id: ev.id, value: "v"})
+				o.Emit(blockFx{})
+			}),
+			internal(pReplyChain, "rc", func(c *tctx, ev event, o outT) {
+				c.log = append(c.log, ev.arg)
+				o.Emit(replyFx{id: ev.id, value: "v"})
+				o.Emit(blockFx{})
+				o.Raise(note(ev.arg + "+"))
+			}),
+			internal(pPanic, "pp", func(c *tctx, ev event, o outT) {
+				c.log = append(c.log, "panic")
+				o.Emit(replyFx{id: ev.id, value: "v"})
+			}),
+			internal(pHold, "h", func(c *tctx, ev event, o outT) {
+				c.pending = ev.id
+				o.Emit(deferFx{id: ev.id})
+			}),
+			internal(pAnswerBlock, "ab", func(c *tctx, ev event, o outT) {
+				o.Emit(replyFx{id: c.pending, value: "v"})
+				o.Emit(blockFx{})
+			}),
+			internal(pReplyThenDefer, "rtd", func(c *tctx, ev event, o outT) {
+				c.log = append(c.log, ev.arg)
+				o.Emit(replyFx{id: ev.id, value: "v"})
+				o.Emit(deferFx{id: ev.id})
+			}),
+		},
+	})
+	require.NoError(t, err)
+	return def
+}
+
+func withReplyOrder(r *rig, c *config, x *tctx) {
+	m := replyOrderDef(r.t).New(x, nil)
+	m.OnCommit(r.store.commit)
+	c.Machine = m
+}
+
+// A deferral and a reply in the same Fire, then Stop while the Runner runs:
+// the reply still answers the call.
+func TestReplyOrderReplyAndDeferralWithStop(t *testing.T) {
+	r := newRig(t, withReplyOrder).run()
+	res := r.call(context.Background(), callOf(pReplyDefer, "p1"))
+	recv(t, r.runner.blocked, "block")
+	r.a.Stop()
+	r.unblock()
+	got := recv(t, res, "answer")
+	assert.NoError(t, got.err)
+	assert.Equal(t, "v", got.value)
+}
+
+// A committed microstep replies and a raised one is refused, with Retry
+// set, then Stop while the Runner runs: the committed reply stands.
+func TestReplyOrderHeldReplyWithStop(t *testing.T) {
+	r := newRig(t, withReplyOrder, withRetry(time.Second)).run()
+	r.store.refuseNext("p2+", 1)
+	res := r.call(context.Background(), callOf(pReplyChain, "p2"))
+	recv(t, r.runner.blocked, "block")
+	r.a.Stop()
+	r.unblock()
+	got := recv(t, res, "answer")
+	assert.NoError(t, got.err)
+	assert.Equal(t, "v", got.value)
+}
+
+// The same without Stop: the committed reply answers before the retry,
+// and the retry gives no second answer.
+func TestReplyOrderHeldReplyNoStop(t *testing.T) {
+	r := newRig(t, withReplyOrder, withRetry(time.Second)).run()
+	r.store.refuseNext("p2+", 1)
+	res := r.call(context.Background(), callOf(pReplyChain, "p2"))
+	recv(t, r.runner.blocked, "block")
+	r.unblock()
+	st := r.next()
+	assert.True(t, st.held)
+	got := recv(t, res, "answer before the retry")
+	assert.Equal(t, "v", got.value)
+	r.clock.Advance(time.Second)
+	r.next()
+	r.committed("p2", "p2+")
+}
+
+// AfterEvent panics and the owner recovers around Run: the reply already
+// decided still reaches its caller, rather than leaving it to its deadline.
+func TestReplyOrderPanicInAfterEvent(t *testing.T) {
+	r := newRig(t, withReplyOrder)
+	r.after = func(_ context.Context, _ fsm.View[st], c *tctx, _ *workT) {
+		if len(c.log) > 0 && c.log[len(c.log)-1] == "panic" {
+			c.log = append(c.log, "panicked")
+			panic("owner bug")
+		}
+	}
+	ran := make(chan any, 1)
+	go func() {
+		defer func() { ran <- recover() }()
+		_ = r.a.Run(context.Background())
+	}()
+	r.next()
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	res := r.call(ctx, callOf(pPanic, "p3"))
+	assert.Equal(t, "owner bug", recv(t, ran, "the panic"))
+	got := recv(t, res, "answer")
+	assert.NoError(t, got.err)
+	assert.Equal(t, "v", got.value)
+}
+
+// The caller gives up during the Fire, which replies and then defers: the
+// deferral is of an answered call, so no Abandoned event is posted.
+func TestReplyOrderReplyThenDeferAbandoned(t *testing.T) {
+	r := newRig(t, withReplyOrder, withAbandoned(quitOnAbandon)).run()
+	ctx, cancel := context.WithCancel(context.Background())
+	resc := make(chan (<-chan callResult), 1)
+	gaveUp := make(chan callResult, 1)
+	r.store.onCommit = func(arg string) {
+		if arg == "p4" {
+			res := <-resc
+			cancel()
+			gaveUp <- <-res
+		}
+	}
+	resc <- r.call(ctx, callOf(pReplyThenDefer, "p4"))
+	got := recv(t, gaveUp, "give up")
+	assert.ErrorIs(t, got.err, ErrAbandoned)
+	r.next()
+	r.sync()
+	select {
+	case e := <-r.errs:
+		t.Fatalf("Abandoned posted for a call the step replied to: %v %v", e.ev, e.err)
+	default:
+	}
+}
+
+// A call deferred earlier, answered by a later event's step, then Stop
+// while that step's Runner runs: the reply still answers it.
+func TestReplyOrderDeferredOtherCallWithStop(t *testing.T) {
+	r := newRig(t, withReplyOrder).run()
+	res := r.call(context.Background(), callOf(pHold, "h"))
+	r.next()
+	r.post(event{k: pAnswerBlock, arg: "ab"})
+	recv(t, r.runner.blocked, "block")
+	r.a.Stop()
+	r.unblock()
+	got := recv(t, res, "answer")
+	assert.NoError(t, got.err)
+	assert.Equal(t, "v", got.value)
+}

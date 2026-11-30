@@ -49,8 +49,8 @@ func (a *Actor[S, K, E, C, F]) Post(ctx context.Context, ev E) error {
 // reply: by default, the event's error from Fire, with a nil value, unless a
 // Replier answers it or a Deferrer holds it back for a later microstep.
 // Either way the answer comes after its step's effects have gone to the
-// Runner and AfterEvent has run. ctx bounds the wait. Done before the actor begins the event, the call is
-// withdrawn and returns ErrWithdrawn (unless it's Durable). Done after, the
+// Runner and AfterEvent has run. ctx bounds the wait. Done before the actor
+// begins the event, the call is withdrawn and returns ErrWithdrawn (unless it's Durable). Done after, the
 // event runs on, and the caller gets ErrAbandoned; if the call was deferred,
 // the actor posts Config.Abandoned's event for it.
 func (a *Actor[S, K, E, C, F]) Call(ctx context.Context, build func(id CallID) E, opts ...PostOption) (any, error) {

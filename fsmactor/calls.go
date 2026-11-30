@@ -93,6 +93,30 @@ func (c *calls) remove(id CallID) bool {
 	return ok
 }
 
+// claim answers a call now, taking it out of the open calls so nothing else
+// can answer or drop it, and returns the reply to deliver later, once the
+// step's effects have run; nil when the call isn't open.
+func (c *calls) claim(id CallID, value any, err error) *claimed {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	oc, ok := c.open[id]
+	if !ok {
+		return nil
+	}
+	delete(c.open, id)
+	return &claimed{to: oc.replies, r: reply{value: value, err: err}}
+}
+
+// claimed is a reply decided but not yet delivered.
+type claimed struct {
+	to chan reply
+	r  reply
+}
+
+// deliver hands the reply over. The channel has room for it, and nothing
+// else sends on it, as the call is no longer open.
+func (cl *claimed) deliver() { cl.to <- cl.r }
+
 func (c *calls) answer(id CallID, value any, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

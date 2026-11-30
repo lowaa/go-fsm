@@ -180,14 +180,14 @@ Type parameters have descriptive names in declarations, as godoc shows them, and
 
 1. Skip it if it's withdrawn.
 2. `Fire` it.
-3. Note the deferral effects, and set the reply effects aside.
+3. Note the deferral effects, and decide the replies: a call a reply answers is answered from then on, so nothing later in the event (`Close`, a held retry, the caller giving up) can drop it, but the reply itself waits.
 4. Hand the other effects to the `Runner`, in order.
 5. Cancel scoped work whose state was exited.
 6. Hold the events of a refused commit, with `Retry` set.
 7. Run `AfterEvent`.
-8. Answer the calls: the replies set aside, in order, then the call's default reply.
+8. Deliver the decided replies, in order, then the call's default reply. The delivery is deferred, so it happens even if the `Runner` or `AfterEvent` panics and the owner recovers.
 
-A caller is answered only after the step's effects have gone to the `Runner` and `AfterEvent` has run, whether by a `Replier` or by default: an answer never overtakes the effects that come before it, such as a delivery the same step emits.
+A caller is answered only after the step's effects have gone to the `Runner` and `AfterEvent` has run, whether by a `Replier` or by default: an answer never overtakes the effects that come before it, such as a delivery the same step emits. So a `Runner` effect must not wait for something its caller does only after its `Call` returns: that now deadlocks.
 
 The `Runner` runs on the actor's goroutine, so effects are handled in the order the machine produced them, and quick ones (stopping a timer, queuing a message) need no goroutine. Slow ones go through `w.Go`.
 
@@ -220,7 +220,7 @@ The `Runner` runs on the actor's goroutine, so effects are handled in the order 
 
 ### Status
 
-`Config.AfterEvent` runs on the actor after each event, with the view and the context, for the owner to copy what others read into an atomically readable status. Reading it then never waits behind a busy mailbox: slop-bot's `agents list` reads every agent. It runs before the call's default reply, so a caller that reads the status after its `Call` sees its own event. `Inspect` queues like an event, for tests and rare queries.
+`Config.AfterEvent` runs on the actor after each event, with the view and the context, for the owner to copy what others read into an atomically readable status. Reading it then never waits behind a busy mailbox: slop-bot's `agents list` reads every agent. It runs before every reply, so a caller that reads the status after its `Call` sees its own event. `Inspect` queues like an event, for tests and rare queries.
 
 ### The owner's own work
 
