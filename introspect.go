@@ -262,6 +262,14 @@ func (d *Definition[S, K, E, C, F]) States() []S {
 	return out
 }
 
+// Inside reports whether s is a proper descendant of anc. It is false when
+// either isn't a state of the definition.
+func (d *Definition[S, K, E, C, F]) Inside(s, anc S) bool {
+	i, ok := d.index[s]
+	a, ok2 := d.index[anc]
+	return ok && ok2 && d.inside(i, a)
+}
+
 // Describe lists the definition as text: the state tree, two spaces per
 // level, with each state's transitions or branches under it, then its
 // children. Order is the same as Mermaid's.

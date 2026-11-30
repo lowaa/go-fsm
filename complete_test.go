@@ -170,3 +170,24 @@ func TestCompleteWithTheRootDeclaredLast(t *testing.T) {
 	_, err = def.Restore(&tctx{}, got, nil)
 	require.NoError(t, err)
 }
+
+func TestInside(t *testing.T) {
+	def := define(t, nested())
+	tests := map[string]struct {
+		s, anc string
+		want   bool
+	}{
+		"a child":           {"P", "Root", true},
+		"a deep descendant": {"q1b", "P", true},
+		"itself":            {"P", "P", false},
+		"an ancestor":       {"Root", "q1a", false},
+		"a sibling region":  {"m1", "R1", false},
+		"an unknown state":  {"nope", "Root", false},
+		"an unknown anc":    {"a1", "nope", false},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tt.want, def.Inside(tt.s, tt.anc))
+		})
+	}
+}

@@ -6,6 +6,13 @@ What each release changed. A **breaking** change says how to move to it. Before 
 
 ### Added
 - **`examples/rollout`,** a canary-deployment controller built on `fsmactor`, with a CLI that replays a good and a bad deploy.
+- **`Definition.Inside(s, anc)`:** whether `s` is a proper descendant of `anc`.
+
+### Changed
+- **`fsmtest.Exhaust` reports a fallback beside a region's own transition,** as a problem of the new kind `Fallback`, wrapping `fsmtest.ErrFallback`.
+  - A transition on an ancestor of a parallel state, meant as "if nothing else handles it", is found by every region that doesn't handle the event. When one side is internal, nothing conflicts, and it runs beside the region's own transition in the same microstep.
+  - The rollout example had one: Root refused an `Approve` that the Approval region accepted.
+  - **Breaking for tests:** an exploration that passed may fail now. Declare the fallback only where it applies, or give each region that doesn't own the event an `Ignore`; or, where running both is meant, accept it with an `Allow` func over `errors.Is(p.Err, fsmtest.ErrFallback)`.
 
 ## v0.6.2
 

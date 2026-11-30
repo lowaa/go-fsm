@@ -50,6 +50,9 @@ func TestExhaustReportIsTheSameForAnyWorkers(t *testing.T) {
 				},
 			}
 		}},
+		"fallbacks": {fallbackDef(t, true), func() *Exploration[string, ev, *tctx, string] {
+			return &Exploration[string, ev, *tctx, string]{NewCtx: newCtx, Start: ev("start"), Events: fallbackEvents}
+		}},
 		"a limit": {ring, func() *Exploration[string, ev, *tctx, string] {
 			return &Exploration[string, ev, *tctx, string]{NewCtx: newCtx, Start: ev("start"), Events: ringEvents, Limit: 7}
 		}},
