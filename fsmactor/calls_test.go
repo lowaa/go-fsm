@@ -308,3 +308,22 @@ func TestCallAs(t *testing.T) {
 	require.ErrorIs(t, err, ErrReplyType)
 	assert.Contains(t, err.Error(), "string, not fmt.Stringer")
 }
+
+// A reply goes out last: the caller isn't answered until the step's other
+// effects, emitted after the reply, have run, and AfterEvent has seen the
+// event.
+func TestAReplyWaitsForItsStepsEffects(t *testing.T) {
+	r := newRig(t).run()
+	res := r.call(context.Background(), callOf(kAsk, "then block"))
+	recv(t, r.runner.blocked, "the effect after the reply, running")
+	r.a.calls.mu.Lock()
+	open := len(r.a.calls.open)
+	r.a.calls.mu.Unlock()
+	assert.Equal(t, 1, open, "the call isn't answered while the step's effect runs")
+	none(t, res, "the answer, while the step's effect runs")
+	r.unblock()
+	got := recv(t, res, "the answer")
+	require.NoError(t, got.err)
+	assert.Equal(t, "re:then block", got.value)
+	assert.Equal(t, kAsk, r.status().ev.k, "AfterEvent ran before the answer")
+}

@@ -2,6 +2,14 @@
 
 What each release changed. A **breaking** change says how to move to it. Before 1.0, a minor release may break the API. The design behind each change is in `docs/design.md` (its Decisions) and `docs/fsmactor.md`.
 
+## v0.6.2
+
+### Changed
+- **`fsmactor`: an explicit reply waits for its step's effects.**
+  - Before, a `Replier` was answered before the `Runner` had the step's other effects, so a caller could see its answer before a delivery the same step emitted had been handed off.
+  - Now every answer comes last, after the `Runner` and `AfterEvent`, as a call's default reply already did.
+  - A caller that relied on an early answer, before the step's other effects, waits for them now.
+
 ## v0.6.1
 
 ### Changed

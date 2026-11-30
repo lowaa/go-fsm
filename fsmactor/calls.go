@@ -14,8 +14,10 @@ import (
 type CallID uint64
 
 // Replier is an effect that answers a call. The actor routes it to the caller
-// waiting on id, and doesn't give it to the Runner. A reply for an id that is
-// unknown, or already answered, is discarded.
+// waiting on id, and doesn't give it to the Runner. It delivers it last, once
+// the step's other effects have gone to the Runner and AfterEvent has run, so
+// a caller never sees its answer before what came before it. A reply for an
+// id that is unknown, or already answered, is discarded.
 type Replier interface {
 	Reply() (id CallID, value any, err error)
 }

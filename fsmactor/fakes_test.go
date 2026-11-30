@@ -164,6 +164,9 @@ func definition(t *testing.T) *fsm.Definition[st, kind, event, *tctx, any] {
 					return
 				}
 				o.Emit(replyFx{id: ev.id, value: "re:" + ev.arg})
+				if ev.arg == "then block" { // an effect after the reply, which blocks the Runner
+					o.Emit(blockFx{})
+				}
 			}),
 			{From: idle, On: kBegin, To: busy, Do: do("defer", func(c *tctx, ev event, o outT) {
 				c.pending = ev.id
