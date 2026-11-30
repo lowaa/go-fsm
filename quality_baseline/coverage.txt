@@ -3,6 +3,8 @@
 
 . 98.9
 ./examples/connsup 99.6
+./examples/rollout 99.7
+./examples/rollout/cmd/rollout 90.2
 ./examples/telephone 97.1
 ./examples/telephone/cmd/telephone 90.3
 ./fsmactor 99.2

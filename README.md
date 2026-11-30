@@ -35,6 +35,7 @@ The runnable `Example` in `example_test.go` is a complete small machine, and it 
 - `docs/design.md`: the design, with its semantics and the decisions behind it.
 - `examples/telephone`: a classic telephone line, with an interactive CLI.
 - `examples/connsup`: a connection supervisor, with external timers, retries with backoff, and dials and pings that can fail.
+- `examples/rollout`: a canary-deployment controller, with parallel regions that read each other, deep history, a deferred and a durable call, an audit log that restarts it, and a CLI that replays a good and a bad deploy.
 - `fsmtest`: `AssertDeepClone` for a context's `Clone`, and `Exhaust`, which fires every event in every reachable configuration, from `Start` or from seeds, with events from the context too (`EventsFor`). It can check an invariant in each configuration and a rule on each step (`Step`), run the owner's commit hook on every step (`OnCommit`), and says when a `Limit` cut it short. It runs on one goroutine per CPU by default, so a definition's guards and actions must not share anything they change; `Workers: 1` runs it on one.
 - `fsmslog`: an `Observer` that logs each microstep, and each dropped event, to a `*slog.Logger`.
 - `fsmactor`: runs a machine as an actor: a mailbox, `Post` and `Call` with replies that can come from a later microstep, durable events, tracked and scoped work for effects, timers, an in-order retry after a refused commit, and a bounded `Close`. Its design is `docs/fsmactor.md`.

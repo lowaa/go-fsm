@@ -2,6 +2,11 @@
 
 What each release changed. A **breaking** change says how to move to it. Before 1.0, a minor release may break the API. The design behind each change is in `docs/design.md` (its Decisions) and `docs/fsmactor.md`.
 
+## Unreleased
+
+### Added
+- **`examples/rollout`,** a canary-deployment controller built on `fsmactor`, with a CLI that replays a good and a bad deploy.
+
 ## v0.6.2
 
 ### Changed

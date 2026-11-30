@@ -1,0 +1,2 @@
+# Written by: go test ./examples/rollout/cmd/rollout -run TestGolden -update
+* linguist-generated=true
