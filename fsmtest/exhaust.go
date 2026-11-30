@@ -60,7 +60,9 @@ const (
 	// proper ancestor of another's source, its Err wrapping ErrFallback. As
 	// each active leaf's search stops at its first candidate, the outer one
 	// was reached from another region's leaf: a fallback declared above a
-	// parallel state, running beside the region's own transition.
+	// parallel state, running beside the region's own transition. Each pair
+	// of transitions is reported once, by the first event found to take
+	// them, even when a later microstep of its Fire failed.
 	Fallback
 )
 
@@ -248,7 +250,7 @@ type Exploration[State comparable, Event, Ctx, Effect any] struct {
 func Exhaust[State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.Cloner[Ctx], Effect any](
 	def *fsm.Definition[State, Kind, Event, Ctx, Effect], x *Exploration[State, Event, Ctx, Effect]) *Report[State, Event] {
 	ex := &explorer[State, Kind, Event, Ctx, Effect]{
-		def: def, x: x, seen: map[string]bool{}, broken: map[string]bool{}, visited: map[State]bool{}, report: &Report[State, Event]{},
+		def: def, x: x, seen: map[string]bool{}, broken: map[string]bool{}, fallbackPairs: map[string]bool{}, visited: map[State]bool{}, report: &Report[State, Event]{},
 		index: map[State]uint64{},
 	}
 	if x.NewCtx == nil && len(x.From) == 0 {
@@ -297,13 +299,18 @@ func (x *explorer[S, K, E, C, F]) start() bool {
 		m := x.def.New(x.x.NewCtx(), fb.opts)
 		m.OnCommit(x.hook)
 		res, err := m.Start(context.Background(), x.x.Start)
+		src := source[S, E]{ev: x.x.Start, fired: true, seed: -1}
 		if err == nil {
 			o := x.outcomeOf(m, res.Effects)
 			o.fallback = fb.found
-			src := source[S, E]{ev: x.x.Start, fired: true, seed: -1}
 			x.reportFallback(o, src)
 			x.enqueue(o, src)
 		} else {
+			// A microstep that took a fallback committed, so the machine
+			// started, and has a configuration to report it at.
+			if fb.found != nil {
+				x.reportFallback(outcome[S, C, F]{snap: x.normalise(m.Snapshot()), fallback: fb.found}, src)
+			}
 			x.report.Problems = append(x.report.Problems, Problem[S, E]{Kind: StartFailed, Event: x.x.Start, Err: err, Seed: -1})
 			if len(x.x.From) == 0 {
 				return false
@@ -422,10 +429,13 @@ type explorer[S, K comparable, E fsm.HasKind[K], C fsm.Cloner[C], F any] struct 
 	seen    map[string]bool
 	// broken holds the keys of configurations whose invariant failure was
 	// reported, so each is reported once.
-	broken  map[string]bool
-	visited map[S]bool
-	queue   []item[S, C]
-	report  *Report[S, E]
+	broken map[string]bool
+	// fallbackPairs holds the Fallback problems reported, by their message,
+	// which names the pair of transitions, so each pair is reported once.
+	fallbackPairs map[string]bool
+	visited       map[S]bool
+	queue         []item[S, C]
+	report        *Report[S, E]
 	// index numbers each state by its rank in text order. It is set before
 	// the exploration begins, and only read after, by the workers too.
 	index map[S]uint64
@@ -620,6 +630,13 @@ func (x *explorer[S, K, E, C, F]) explore(it item[S, C], w *explored[S, E, C, F]
 		}
 		if err != nil {
 			w.outcomes[j].err = err
+			// A later microstep failing doesn't undo the fallback an earlier
+			// one took, and an Allow that accepts the failure, such as
+			// IsUnhandled, mustn't hide it.
+			if fb.found != nil {
+				w.outcomes[j].snap = x.normalise(m.Snapshot())
+				w.outcomes[j].fallback = fb.found
+			}
 			continue
 		}
 		w.outcomes[j] = x.outcomeOf(m, res.Effects)
@@ -640,26 +657,28 @@ func (x *explorer[S, K, E, C, F]) merge(it item[S, C], w *explored[S, E, C, F]) 
 	}
 	for j, ev := range w.events {
 		o := w.outcomes[j]
+		src := source[S, E]{from: it.snap, ev: ev, fired: true, seed: it.seed}
+		// The fallback came first, in a microstep before any that failed.
+		x.reportFallback(o, src)
 		switch {
 		case o.err != nil:
 			x.report.Problems = append(x.report.Problems, Problem[S, E]{Kind: Fired, Snapshot: it.snap, Event: ev, Err: o.err, Seed: it.seed})
-		default:
-			src := source[S, E]{from: it.snap, ev: ev, fired: true, seed: it.seed}
-			x.reportFallback(o, src)
-			if !o.dup {
-				x.enqueue(o, src)
-			}
+		case !o.dup:
+			x.enqueue(o, src)
 		}
 	}
 }
 
-// reportFallback reports the outcome's Fallback problem, if it has one. A
-// step that reached a configuration already seen is reported too, as the
-// problem is in the step, not where it lands.
+// reportFallback reports the outcome's Fallback problem, if it has one and
+// its pair of transitions hasn't been reported: a trap in one region would
+// otherwise be reported for every configuration of the others. A step that
+// reached a configuration already seen counts, as the problem is in the
+// step, not where it lands.
 func (x *explorer[S, K, E, C, F]) reportFallback(o outcome[S, C, F], src source[S, E]) {
-	if o.fallback == nil {
+	if o.fallback == nil || x.fallbackPairs[o.fallback.Error()] {
 		return
 	}
+	x.fallbackPairs[o.fallback.Error()] = true
 	at := src.from
 	if at == nil {
 		at = o.snap
