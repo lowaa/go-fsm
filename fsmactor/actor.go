@@ -247,33 +247,39 @@ func (a *Actor[S, K, E, C, F]) runBetween(ctx context.Context, env *envelope[E])
 // default reply. AfterEvent comes before every answer, so a caller that reads
 // what it published after its Call sees its own event.
 func (a *Actor[S, K, E, C, F]) settle(ctx context.Context, env *envelope[E], res *fsm.Result[E, F], err error, start bool) {
-	replies := a.effects(ctx, res.Effects)
-	// The replies were decided as the effects were routed, so nothing after
-	// can answer or drop their calls; they are delivered last, so no caller
-	// sees one before the effects that precede it have gone to the Runner,
-	// or before AfterEvent. Deferred, so a caller isn't stranded if the
-	// Runner or AfterEvent panics and the owner recovers.
-	defer func() {
-		for _, r := range replies {
-			r.deliver()
+	// The replies are decided as the effects are routed, before anything
+	// runs, so nothing after can answer or drop their calls; they are
+	// delivered once the rest is done, so no caller sees one before the
+	// effects that precede it have gone to the Runner, or before AfterEvent.
+	// The deferred delivery is for a panic in the Runner or AfterEvent with
+	// the owner recovering: a decided reply still reaches its caller.
+	replies, rest := a.route(res.Effects)
+	delivered := false
+	deliver := func() {
+		if !delivered {
+			delivered = true
+			for _, r := range replies {
+				r.deliver()
+			}
 		}
-	}()
+	}
+	defer deliver()
+	a.run(ctx, rest)
 	a.work.cancelExited(a.m.Is)
 	answered, retrying := a.hold(env, res, err)
 	if !retrying {
 		a.refusals = 0 // the next outage starts from Retry.After
 	}
 	a.afterEvent(ctx, &Handled[S, E, C]{Event: env.ev, Err: err, Held: retrying, Start: start})
+	deliver()
 	if !answered {
 		a.answer(env, err)
 	}
 }
 
-// effects routes the replies and deferrals, in the order they came, and
-// hands the other effects to the Runner, in order. It returns the replies it
-// claimed, for settle to deliver once the rest is done.
-func (a *Actor[S, K, E, C, F]) effects(ctx context.Context, effects []F) (replies []*claimed) {
-	var rest []F
+// route claims the replies and notes the deferrals, in the order they came,
+// and returns the claimed replies and the effects for the Runner.
+func (a *Actor[S, K, E, C, F]) route(effects []F) (replies []*claimed, rest []F) {
 	for _, f := range effects {
 		switch v := any(f).(type) {
 		case Replier:
@@ -287,12 +293,17 @@ func (a *Actor[S, K, E, C, F]) effects(ctx context.Context, effects []F) (replie
 			rest = append(rest, f)
 		}
 	}
-	if a.cfg.Runner != nil {
-		for _, f := range rest {
-			a.cfg.Runner.Run(ctx, f, a.work)
-		}
+	return replies, rest
+}
+
+// run hands the effects to the Runner, in order.
+func (a *Actor[S, K, E, C, F]) run(ctx context.Context, effects []F) {
+	if a.cfg.Runner == nil {
+		return
 	}
-	return replies
+	for _, f := range effects {
+		a.cfg.Runner.Run(ctx, f, a.work)
+	}
 }
 
 // hold is the retry after a refused commit. It reports whether it answered

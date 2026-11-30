@@ -180,7 +180,7 @@ Type parameters have descriptive names in declarations, as godoc shows them, and
 
 1. Skip it if it's withdrawn.
 2. `Fire` it.
-3. Note the deferral effects, and decide the replies: a call a reply answers is answered from then on, so nothing later in the event (`Close`, a held retry, the caller giving up) can drop it, but the reply itself waits.
+3. Note the deferral effects, and decide the replies: a call a reply answers is answered from then on, so nothing later in the event (`Close`, a held retry) can drop or change it, though the reply itself waits. Its caller can still give up, as `Call`'s ctx bounds the wait, and gets `ErrAbandoned`.
 4. Hand the other effects to the `Runner`, in order.
 5. Cancel scoped work whose state was exited.
 6. Hold the events of a refused commit, with `Retry` set.

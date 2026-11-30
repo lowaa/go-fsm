@@ -8,7 +8,8 @@ What each release changed. A **breaking** change says how to move to it. Before 
 - **`fsmactor`: an explicit reply waits for its step's effects.**
   - Before, a `Replier` was answered before the `Runner` had the step's other effects, so a caller could see its answer before a delivery the same step emitted had been handed off.
   - Now every answer comes last, after the `Runner` and `AfterEvent`, as a call's default reply already did.
-  - A reply is still decided where it was, so `Close`, a held retry or a caller giving up mid-step can't drop or double it. Only its delivery waits.
+  - A reply is still decided where it was, so `Close` or a held retry can't drop or double it. Only its delivery waits, and the delivery still happens if the `Runner` or `AfterEvent` panics and the owner recovers.
+  - A caller can still give up while its step's effects run: `Call`'s ctx bounds the wait, as before.
   - A caller that relied on an early answer, before the step's other effects, waits for them now. A `Runner` effect that waits for something its caller does after `Call` returns would now deadlock.
 
 ## v0.6.1

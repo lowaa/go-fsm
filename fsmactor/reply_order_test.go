@@ -187,3 +187,89 @@ func TestReplyOrderDeferredOtherCallWithStop(t *testing.T) {
 	assert.NoError(t, got.err)
 	assert.Equal(t, "v", got.value)
 }
+
+type panicFx struct{}
+
+type panicRunner struct{ inner *fakeRunner }
+
+func (p panicRunner) Run(ctx context.Context, f any, w *workT) {
+	if _, ok := f.(panicFx); ok {
+		panic("runner bug")
+	}
+	p.inner.Run(ctx, f, w)
+}
+
+const (
+	qReplyPanic kind = iota + 200
+	qReplyBlock
+)
+
+func runnerPanicDef(t *testing.T) *fsm.Definition[st, kind, event, *tctx, any] {
+	t.Helper()
+	def, err := fsm.Define(&fsm.Spec[st, kind, event, *tctx, any]{
+		Root: root,
+		States: []fsm.StateSpec[st, event, *tctx, any]{
+			{ID: root, Type: fsm.Composite, Initial: idle},
+			{ID: idle, Parent: root},
+			{ID: busy, Parent: root},
+		},
+		Transitions: []trans{
+			internal(kNote, "log", logArg),
+			{From: idle, On: kBegin, To: busy},
+			internal(qReplyPanic, "rp", func(_ *tctx, ev event, o outT) {
+				o.Emit(replyFx{id: ev.id, value: "v"})
+				o.Emit(panicFx{})
+			}),
+			internal(qReplyBlock, "rb", func(_ *tctx, ev event, o outT) {
+				o.Emit(replyFx{id: ev.id, value: "v"})
+				o.Emit(blockFx{})
+			}),
+		},
+	})
+	require.NoError(t, err)
+	return def
+}
+
+func withRunnerPanic(r *rig, c *config, x *tctx) {
+	m := runnerPanicDef(r.t).New(x, nil)
+	m.OnCommit(r.store.commit)
+	c.Machine = m
+	c.Runner = panicRunner{inner: r.runner}
+}
+
+// The Runner panics after a reply, and the owner recovers around Run: the
+// decided reply still reaches its caller, as the delivery was set up before
+// the Runner ran.
+func TestReplyOrderRunnerPanic(t *testing.T) {
+	r := newRig(t, withRunnerPanic)
+	ran := make(chan any, 1)
+	go func() {
+		defer func() { ran <- recover() }()
+		_ = r.a.Run(context.Background())
+	}()
+	r.next()
+	res := r.call(context.Background(), callOf(qReplyPanic, "q1"))
+	assert.Equal(t, "runner bug", recv(t, ran, "the panic"))
+	got := recv(t, res, "the answer, after the panic")
+	require.NoError(t, got.err)
+	assert.Equal(t, "v", got.value)
+}
+
+// A caller whose ctx ends while its step's Runner runs stops waiting, though
+// its reply is decided: ctx bounds the wait, as Call says.
+func TestReplyOrderCtxBoundsTheWait(t *testing.T) {
+	r := newRig(t, withRunnerPanic).run()
+	ctx, cancel := context.WithCancel(context.Background())
+	res := r.call(ctx, callOf(qReplyBlock, "q2"))
+	recv(t, r.runner.blocked, "block")
+	cancel()
+	got := recv(t, res, "the caller giving up, with the Runner still blocked")
+	assert.ErrorIs(t, got.err, ErrAbandoned)
+	r.unblock()
+	r.sync()
+	select {
+	case e := <-r.errs:
+		t.Fatalf("an Abandoned event for a call that was answered: %v %v", e.ev, e.err)
+	default:
+	}
+}
