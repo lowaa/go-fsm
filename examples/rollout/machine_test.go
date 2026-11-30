@@ -118,6 +118,16 @@ func TestMachineScenarios(t *testing.T) {
 			{Sampled{2, 0, errBoom}, []State{RollingBack}, []Effect{stopSample, stopBake, RollBack{Shifted: true}}},
 			{RolledBack{}, []State{Failed}, nil},
 		}},
+		{"the last step doesn't finish while Health isn't healthy", []move{
+			{Timeout{TimerBake, 2}, shifting, []Effect{stopBake, SetWeight{3, 50}}},
+			{WeightSet{3, 50}, baking, []Effect{bakeTimer(3)}},
+			{Approve{Call: 9, Step: 2, At: 2, By: "alice"}, []State{Baking, Healthy, Approved}, nil},
+			{Timeout{TimerBake, 3}, shifting, []Effect{stopBake, SetWeight{4, 100}}},
+			{WeightSet{4, 100}, baking, []Effect{bakeTimer(4)}},
+			{Timeout{TimerSample, 1}, baking, []Effect{Sample{1}, sampleTimer(5)}},
+			{Sampled{1, bad, nil}, []State{Baking, Degraded, Pending}, nil},
+			{Timeout{TimerBake, 4}, []State{Baking, Degraded, Pending}, []Effect{stopBake, bakeTimer(6)}},
+		}},
 		{"a recovery restarts the bake", []move{
 			{Timeout{TimerSample, 1}, baking, []Effect{Sample{1}, sampleTimer(3)}},
 			{Sampled{1, bad, nil}, []State{Baking, Degraded, Pending}, nil},
@@ -260,6 +270,26 @@ func TestRecoverRestartsTheWorkOfWhereItWas(t *testing.T) {
 	})
 }
 
+// Approved is only while a step is in progress: a gated last step, approved,
+// is no longer approved once the rollout is done.
+func TestDoneIsNotApproved(t *testing.T) {
+	plan := Plan{Steps: []int{50, 100}, Gated: []int{2}}
+	m := NewDefinition().New(NewContext(&plan, &testPolicy), nil)
+	_, err := m.Start(context.Background(), Start{})
+	require.NoError(t, err)
+	play(t, m, []move{
+		{Start{}, []State{Preparing}, []Effect{CreateCanary{1}}},
+		{CanaryReady{1}, shifting, []Effect{SetWeight{2, 50}, sampleTimer(1)}},
+		{WeightSet{2, 50}, baking, []Effect{bakeTimer(2)}},
+		{Timeout{TimerBake, 2}, shifting, []Effect{stopBake, SetWeight{3, 100}}},
+		{WeightSet{3, 100}, baking, []Effect{bakeTimer(3)}},
+		{Approve{Call: 9, Step: 2, At: 2, By: "alice"}, []State{Baking, Healthy, Approved}, nil},
+	})
+	assert.True(t, statusOf(m, m.Context()).Approved)
+	play(t, m, []move{{Timeout{TimerBake, 3}, []State{Done}, []Effect{stopSample, stopBake}}})
+	assert.Equal(t, Status{Phase: PhaseDone, Step: 2, Weight: 100}, statusOf(m, m.Context()))
+}
+
 func TestStatusOf(t *testing.T) {
 	m := newMachine(t)
 	assert.Equal(t, Status{Phase: PhaseIdle}, statusOf(m, m.Context()))
@@ -385,7 +415,14 @@ func seeds() []fsmtest.Seed[State, *Context] {
 	paused.Promoting = 0
 	stale := populated()
 	stale.Promoting, stale.Approvals = 0, []int{1}
+	// At the last step, where Advance's next branch is to finish.
+	last := populated()
+	last.Promoting, last.Step, last.Weight, last.Bad = 0, 3, 100, 1
+	lastBreached := last.Clone()
+	lastBreached.Bad = 2
 	return []fsmtest.Seed[State, *Context]{
+		{Snapshot: &Snapshot{Leaves: []State{Baking, Degraded, Pending}}, Ctx: last},
+		{Snapshot: &Snapshot{Leaves: []State{Baking, Breached, Pending}}, Ctx: lastBreached},
 		{Snapshot: &Snapshot{Leaves: []State{Baking, Breached, Approved}}, Ctx: breached},
 		{Snapshot: &Snapshot{Leaves: []State{Shifting, Breached, Pending}}, Ctx: breached},
 		{Snapshot: &Snapshot{Leaves: []State{Paused}, History: map[State][]State{
@@ -443,15 +480,22 @@ func stepRules(s *fsmtest.Step[State, Event, *Context, Effect]) error {
 
 // commitRules are the rules checked on every commit: OnCommit takes one hook.
 func commitRules(ctx context.Context, c *fsm.Commit[State, Event, *Context]) error {
-	return errors.Join(noPromotionWhileBreached(c), rowsHaveTheirRegionsNotes(ctx, c))
+	return errors.Join(noPromotionWhileUnhealthy(c), rowsHaveTheirRegionsNotes(ctx, c))
 }
 
-// noPromotionWhileBreached: no microstep from Breached moves on to a later
-// step. It needs the context from before the microstep, which a commit has
-// and a Step doesn't.
-func noPromotionWhileBreached(c *fsm.Commit[State, Event, *Context]) error {
-	if !c.Start && slices.Contains(c.From.Leaves, Breached) && c.After.Step > c.Before.Step {
-		return fmt.Errorf("promoted to step %d while breached at %d", c.After.Step, c.Before.Step)
+// noPromotionWhileUnhealthy: no microstep from Degraded or Breached moves
+// on to a later step, or finishes. The step needs the context from before the
+// microstep, which a commit has and a Step doesn't; finishing keeps the step,
+// so it is seen in the configuration reached.
+func noPromotionWhileUnhealthy(c *fsm.Commit[State, Event, *Context]) error {
+	if c.Start || !slices.ContainsFunc(c.From.Leaves, func(s State) bool { return s == Degraded || s == Breached }) {
+		return nil
+	}
+	switch {
+	case c.After.Step > c.Before.Step:
+		return fmt.Errorf("promoted to step %d from %v", c.After.Step, c.From.Leaves)
+	case slices.Contains(c.To.Leaves, Done):
+		return fmt.Errorf("finished at step %d from %v", c.After.Step, c.From.Leaves)
 	}
 	return nil
 }

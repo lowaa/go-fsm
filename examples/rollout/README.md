@@ -138,34 +138,40 @@ stateDiagram-v2
 
 ## Using it
 
+Compiled as `usingIt` in `example_test.go`, which `TestReadmeUsingIt` keeps the same as this.
+
+<!-- using:start -->
 ```go
 ctl, err := rollout.New(&rollout.Config{
     Plan:    rollout.Plan{Steps: []int{10, 25, 50, 100}, Gated: []int{3}},
     Cluster: cluster, Metrics: metrics, Audit: store,
 })
 if err != nil {
-    return err
+    return 0, err
 }
 go func() { _ = ctl.Run(ctx) }()
 defer func() { _ = ctl.Close(shutdownCtx) }()
 if err := ctl.Start(); err != nil {
-    return err
+    return 0, err
 }
 // ...
-err = a := ctl.NewApproval(3, "alice")
-// ... store a ...
-err = ctl.Approve(ctx, a)
-weight, err := ctl.Promote(ctx)
+a := ctl.NewApproval(3, "alice")
+// ... store a, then send it ...
+if err := ctl.Approve(ctx, a); err != nil {
+    return 0, err
+}
+return ctl.Promote(ctx)
 ```
+<!-- using:end -->
 
 `go run ./examples/rollout/cmd/rollout -deploy bad` replays the bad deploy.
 
 ## Tests
 
-- `machine_test.go` drives the machine alone, compares the effects, and explores it exhaustively, from `Start` and from seeds that a restart can restore but no event reaches: `Breached` with its `Abort` refused, `Approved` at a step nobody approved with its reset refused, and `Paused` with a history.
+- `machine_test.go` drives the machine alone, compares the effects, and explores it exhaustively, from `Start` and from seeds that a restart can restore but no event reaches: `Breached` with its `Abort` refused, `Approved` at a step nobody approved with its reset refused, `Paused` with a history, and the last step baking while `Degraded` or `Breached`.
   - **The invariant:** the weight never exceeds 100, and is never above the current step's weight. Every gated step passed was approved.
   - **The step rule:** no step sets the weight twice, and none from `Breached` sends the canary more traffic.
-  - **`OnCommit`:** two rules. Every commit maps to an audit row whose notes are its regions', and every choice taken noted why. And no microstep from `Breached` moves to a later step: that rule needs the context from before the microstep, which a commit has and a step doesn't.
+  - **`OnCommit`:** two rules. Every commit maps to an audit row whose notes are its regions', and every choice taken noted why. And no microstep from `Degraded` or `Breached` moves to a later step, or finishes: that rule needs the context from before the microstep, which a commit has and a step doesn't.
 - `controller_test.go` runs whole rollouts against a fake cluster, metrics source, audit store and clock, which the test answers through channels, so no test sleeps. It covers:
   - a good rollout, and a bad one that rolls back;
   - a pause and resume mid-bake;

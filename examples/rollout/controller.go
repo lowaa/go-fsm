@@ -207,6 +207,9 @@ func (ctl *Controller) Promote(ctx context.Context) (int, error) {
 
 // NewApproval makes an approval of step, by by, made now: at the step the
 // status says is current. The caller stores it, then sends it with Approve.
+// The status is as of the last event the actor handled, so it can lag: an
+// approval made just as the step changes may be stamped with the step before,
+// and refused. That is the safe way to be wrong; the person approves again.
 func (ctl *Controller) NewApproval(step int, by string) StoredApproval {
 	return StoredApproval{Step: step, At: ctl.Status().Step, By: by}
 }
