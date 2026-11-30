@@ -102,7 +102,7 @@ func progressingStates() []stateSpec {
 		{ID: Judge, Parent: Health, Type: fsm.Choice, Branches: []branchSpec{
 			// A choice's guards see the context from before the transition, so
 			// Bad doesn't count this sample yet.
-			{Name: "limit breached", When: breaches, To: Breached, Do: []actionT{recordBad, recordBreach}},
+			{Name: "limit breached", When: breaches, To: Breached, Do: []actionT{recordBad}},
 			{Name: "bad sample", When: badSample, To: Degraded, Do: []actionT{recordBad}},
 			{Name: "recovered", When: wasBad, To: Healthy, Do: []actionT{recovered}},
 			{Name: "good sample", To: Healthy, Do: []actionT{recordGood}},
@@ -112,7 +112,7 @@ func progressingStates() []stateSpec {
 		{ID: Breached, Parent: Health, Entry: []actionT{raiseAbort("health breached")}},
 		{ID: Approval, Parent: Progressing, Type: fsm.Composite, Initial: Pending},
 		{ID: Pending, Parent: Approval},
-		{ID: Approved, Parent: Approval},
+		{ID: Approved, Parent: Approval, Entry: []actionT{resetStaleApproval}},
 	}
 }
 
@@ -134,8 +134,12 @@ func lifecycle() []transition {
 
 func preparing() []transition {
 	return []transition{
-		{From: Preparing, On: KindCanaryReady, To: Progressing, Do: []actionT{firstStep}},
-		{From: Preparing, On: KindCanaryFailed, To: Failed, Do: []actionT{noteErr}},
+		{From: Preparing, On: KindCanaryReady, When: canaryIsCurrent, To: Progressing, Do: []actionT{firstStep}},
+		{From: Preparing, On: KindCanaryReady, Else: true, Type: fsm.Ignore},
+		// A create that failed may have made part of a canary, so it rolls
+		// back like any other failure, and the rollback deletes it.
+		{From: Preparing, On: KindCanaryFailed, When: canaryFailureIsCurrent, Type: fsm.Internal, Do: []actionT{abortCreate}},
+		{From: Preparing, On: KindCanaryFailed, Else: true, Type: fsm.Ignore},
 	}
 }
 
@@ -181,7 +185,8 @@ func approval() []transition {
 	return []transition{
 		{From: Pending, On: KindApprove, When: approvesCurrent, To: Approved, Do: []actionT{noteApproval}},
 		{From: Pending, On: KindApprove, Else: true, Type: fsm.Internal, Do: []actionT{refuseApproval(ErrNotCurrent)}},
-		{From: Approved, On: KindApprove, When: approvesCurrent, Type: fsm.Ignore},
+		{From: Approved, On: KindApprove, When: approvesApproved, Type: fsm.Ignore},
+		{From: Approved, On: KindApprove, When: approvesUnapproved, Type: fsm.Internal, Do: []actionT{noteApproval}},
 		{From: Approved, On: KindApprove, Else: true, Type: fsm.Internal, Do: []actionT{refuseApproval(ErrNotCurrent)}},
 		{From: Approved, On: KindStepStarted, To: Pending},
 		{From: Approval, On: KindPromote, Type: fsm.Ignore},
@@ -222,12 +227,18 @@ func (c *Context) isBad(s Sampled) bool {
 }
 
 var (
-	weightIsCurrent       = guardOn("step is current", func(c *Context, ev WeightSet) bool { return ev.Step == c.Step })
-	shiftFailureIsCurrent = guardOn("step is current", func(c *Context, ev ShiftFailed) bool { return ev.Step == c.Step })
-	sampleIsCurrent       = guardOn("sample is current", func(c *Context, ev Sampled) bool {
+	// An outcome is current when it belongs to the latest attempt, which only
+	// grows, so an old one can never match again.
+	canaryIsCurrent        = guardOn("attempt is current", func(c *Context, ev CanaryReady) bool { return ev.Attempt == c.Attempt })
+	canaryFailureIsCurrent = guardOn("attempt is current", func(c *Context, ev CanaryFailed) bool { return ev.Attempt == c.Attempt })
+	weightIsCurrent        = guardOn("attempt is current", func(c *Context, ev WeightSet) bool { return ev.Attempt == c.Attempt })
+	shiftFailureIsCurrent  = guardOn("attempt is current", func(c *Context, ev ShiftFailed) bool { return ev.Attempt == c.Attempt })
+	sampleIsCurrent        = guardOn("sample is current", func(c *Context, ev Sampled) bool {
 		return ev.Seq == c.Sample && ev.Seq > c.Judged
 	})
-	approvesCurrent = guardOn("step is current", func(c *Context, ev Approve) bool { return ev.Step == c.Step })
+	approvesCurrent    = guardOn("step is current", func(c *Context, ev Approve) bool { return ev.Step == c.Step })
+	approvesApproved   = guardOn("step is current, and approved", func(c *Context, ev Approve) bool { return ev.Step == c.Step && c.approved() })
+	approvesUnapproved = guardOn("step is current, not approved", func(c *Context, ev Approve) bool { return ev.Step == c.Step && !c.approved() })
 
 	breaches = guardOn("bad, and the limit's reached", func(c *Context, ev Sampled) bool {
 		return c.isBad(ev) && c.Bad+1 >= c.Policy.BreachAfter
@@ -235,9 +246,14 @@ var (
 	badSample = guardOn("bad", func(c *Context, ev Sampled) bool { return c.isBad(ev) })
 	wasBad    = guard("the last was bad", func(c *Context, _ fsm.View[State]) bool { return c.Bad > 0 })
 
-	notHealthy       = guard("Health not Healthy", func(_ *Context, v fsm.View[State]) bool { return !v.Is(Healthy) })
-	awaitingApproval = guard("gated, Approval not Approved", func(c *Context, v fsm.View[State]) bool { return c.gated() && !v.Is(Approved) })
-	lastStep         = guard("no step after it", func(c *Context, _ fsm.View[State]) bool { return c.lastStep() })
+	notHealthy = guard("Health not Healthy", func(_ *Context, v fsm.View[State]) bool { return !v.Is(Healthy) })
+	// awaitingApproval asks the context as well as the region: Approved can
+	// be left over from the step before, when the store refused the row of
+	// its reset and a restart came before the retry.
+	awaitingApproval = guard("gated, not approved", func(c *Context, v fsm.View[State]) bool {
+		return c.gated() && !(v.Is(Approved) && c.approved())
+	})
+	lastStep = guard("no step after it", func(c *Context, _ fsm.View[State]) bool { return c.lastStep() })
 )
 
 // sampleDue is the sample timer going off, with a sample still awaited or
@@ -281,8 +297,11 @@ func stopTimer(name TimerName) actionT {
 }
 
 var (
-	createCanary = action("create canary", func(_ *Context, _ Event, o out) { o.Emit(CreateCanary{}) })
-	firstStep    = action("first step", func(c *Context, _ Event, o out) {
+	createCanary = action("create canary", func(c *Context, _ Event, o out) {
+		c.Attempt++
+		o.Emit(CreateCanary{Attempt: c.Attempt})
+	})
+	firstStep = action("first step", func(c *Context, _ Event, o out) {
 		c.Step = 1
 		o.Note(fmt.Sprintf("canary ready: step 1 of %d at %d%%", len(c.Plan.Steps), c.weightOf(1)))
 	})
@@ -292,7 +311,8 @@ var (
 	// An entry action sees the configuration being entered, so it knows.
 	setWeight = action("set weight", func(c *Context, _ Event, o out) {
 		if !o.Is(Breached) {
-			o.Emit(SetWeight{Step: c.Step, Weight: c.weightOf(c.Step)})
+			c.Attempt++
+			o.Emit(SetWeight{Attempt: c.Attempt, Weight: c.weightOf(c.Step)})
 		}
 	})
 	// weightSet answers a Promote waiting for this step: the reply goes on the
@@ -338,11 +358,22 @@ var (
 		c.Weight = 0
 		o.Note("rolled back")
 	})
-	noteErr = action("note error", func(_ *Context, ev Event, o out) {
-		o.Note(fmt.Sprintf("canary failed: %v", ev.(CanaryFailed).Err))
+	abortCreate = action("abort", func(_ *Context, ev Event, o out) {
+		o.Raise(Abort{Reason: fmt.Sprintf("canary failed: %v", ev.(CanaryFailed).Err)})
 	})
 	noteApproval = action("note approval", func(c *Context, ev Event, o out) {
+		if !c.approved() {
+			c.Approvals = append(c.Approvals, c.Step)
+		}
 		o.Note(fmt.Sprintf("step %d approved by %s", c.Step, ev.(Approve).By))
+	})
+	// resetStaleApproval puts the region right when Recover or Resume
+	// re-enters an Approved left over from the step before. Entered by an
+	// Approve, the step is approved by then.
+	resetStaleApproval = action("reset stale approval", func(c *Context, _ Event, o out) {
+		if !c.approved() {
+			o.Raise(StepStarted{Step: c.Step})
+		}
 	})
 	sample = action("sample", func(c *Context, _ Event, o out) {
 		c.Sample++
@@ -359,8 +390,7 @@ var (
 		c.Bad++
 		o.Note(fmt.Sprintf("%s: %d bad in a row", describe(c, ev.(Sampled)), c.Bad))
 	})
-	recordBreach = action("record breach", func(c *Context, _ Event, _ out) { c.BreachedAt = c.Step })
-	recovered    = action("recovered", func(c *Context, ev Event, o out) {
+	recovered = action("recovered", func(c *Context, ev Event, o out) {
 		c.Bad = 0
 		o.Note(describe(c, ev.(Sampled)) + ": recovered, the bake starts over")
 		o.Raise(RestartBake{})

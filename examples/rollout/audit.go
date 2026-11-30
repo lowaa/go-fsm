@@ -95,7 +95,12 @@ func takenString(t *takenT) string {
 // existed is completed first, which is deliberate and visible: Restore itself
 // stays strict, and rejects a current row that is missing a region.
 func restore(def *Definition, row *Row, opts *fsm.Options[State, Event]) (*Machine, error) {
-	if row.Snapshot == nil || row.Context == nil {
+	switch {
+	case row.Version < 1 || row.Version > RowVersion:
+		// 0 is a row with no version at all, and a later one was written by
+		// a version this one can't know how to read.
+		return nil, fmt.Errorf("%w: version %d, not 1 to %d", ErrRow, row.Version, RowVersion)
+	case row.Snapshot == nil || row.Context == nil:
 		return nil, fmt.Errorf("%w: no snapshot or context", ErrRow)
 	}
 	snap := row.Snapshot

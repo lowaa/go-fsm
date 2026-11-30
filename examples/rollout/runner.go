@@ -41,7 +41,7 @@ func (r *runner) Run(_ context.Context, f Effect, w *work) {
 	switch f := f.(type) {
 	case CreateCanary:
 		r.started++
-		w.GoScoped(Preparing, r.create)
+		w.GoScoped(Preparing, func(ctx context.Context) (Event, bool) { return r.create(ctx, f) })
 	case SetWeight:
 		r.started++
 		w.GoScoped(Shifting, func(ctx context.Context) (Event, bool) { return r.shift(ctx, f) })
@@ -81,19 +81,20 @@ func (r *runner) takeStarted() int {
 // isn't worth an event. A success is reported anyway: the machine knows
 // whether it still wants it.
 
-func (r *runner) create(ctx context.Context) (Event, bool) {
+func (r *runner) create(ctx context.Context, f CreateCanary) (Event, bool) {
 	if err := r.cluster.CreateCanary(ctx); err != nil {
-		return CanaryFailed{Err: err}, ctx.Err() == nil
+		return CanaryFailed{Attempt: f.Attempt, Err: err}, ctx.Err() == nil
 	}
-	return CanaryReady{}, true
+	//lint:ignore S1016 an effect and its outcome that share fields by chance: a conversion would tie them
+	return CanaryReady{Attempt: f.Attempt}, true
 }
 
 func (r *runner) shift(ctx context.Context, f SetWeight) (Event, bool) {
 	if err := r.cluster.SetWeight(ctx, f.Weight); err != nil {
-		return ShiftFailed{Step: f.Step, Err: err}, ctx.Err() == nil
+		return ShiftFailed{Attempt: f.Attempt, Err: err}, ctx.Err() == nil
 	}
 	//lint:ignore S1016 an effect and its outcome that share fields by chance: a conversion would tie them
-	return WeightSet{Step: f.Step, Weight: f.Weight}, true
+	return WeightSet{Attempt: f.Attempt, Weight: f.Weight}, true
 }
 
 func (r *runner) sample(ctx context.Context, f Sample) (Event, bool) {

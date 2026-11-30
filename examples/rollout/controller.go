@@ -30,6 +30,11 @@ type Config struct {
 	// last. The controller then carries on where that row left the rollout,
 	// and Plan and Policy come from the row.
 	From *Row
+	// Approvals are the approvals the caller stored, which a restart from
+	// From replays, after Recover. Replaying one that has gone through is
+	// harmless: an approval of the current step, approved already, changes
+	// nothing, and one of a step passed is refused.
+	Approvals []StoredApproval
 	// Observer, if set, is told of every microstep beside the controller's
 	// own observer, such as an fsmslog.Observer.
 	Observer fsm.Observer[State, Event]
@@ -37,6 +42,12 @@ type Config struct {
 	// Processed, if set, is called by the actor after each event, once its
 	// effects have been started. Tests use it to know where the actor is.
 	Processed func(Report)
+}
+
+// StoredApproval is an approval of Step, by By, as the caller stores it.
+type StoredApproval struct {
+	Step int
+	By   string
 }
 
 // DefaultRetry is the Retry a Config without one gets.
@@ -139,9 +150,12 @@ func New(cfg *Config) (*Controller, error) {
 		OnError: ctl.onError, AfterEvent: ctl.afterEvent,
 	})
 	if c.From != nil {
-		// Queued before Run, so it is the restored machine's first event.
-		if err := ctl.post(Recover{}); err != nil {
-			return nil, err
+		// Queued before Run, so Recover is the restored machine's first event,
+		// and the approvals follow it. Post fails only once the actor is
+		// closed, or its mailbox full, and this one is new, and unbounded.
+		_ = ctl.post(Recover{})
+		for _, a := range c.Approvals {
+			_ = ctl.post(Approve{Step: a.Step, By: a.By})
 		}
 	}
 	return ctl, nil
@@ -180,16 +194,21 @@ func (ctl *Controller) post(ev Event) error { return ctl.actor.Post(context.Back
 // step it promoted to, once that weight is set, or for the last step, the
 // weight it finished at. A step that may not promote yet is ErrNotPromoted,
 // with the reason; the bake then starts over, as it does when its timer ends
-// with the step still waiting. ctx bounds the wait: given up, the promotion
-// still goes ahead.
+// with the step still waiting. A Promote waiting for its shift isn't
+// answered while the rollout is paused, only once the shift is done after
+// Resume, or rolled back. ctx bounds the wait: given up before the actor
+// began the Promote, it is withdrawn; after, the promotion goes ahead, and
+// only the answer is lost.
 func (ctl *Controller) Promote(ctx context.Context) (int, error) {
 	return fsmactor.CallAs[int](ctx, ctl.actor, func(id fsmactor.CallID) Event { return Promote{Call: id} })
 }
 
 // Approve approves step, so it may promote, as approved by by. The caller
-// stores the approval before it calls, and replays it after a restart: so
-// the call is durable, and its caller giving up doesn't withdraw it. An
-// approval for a step other than the current one is ErrNotCurrent.
+// stores the approval before it calls, and passes what it stored as
+// Config.Approvals to a restart, which replays it. That replay is what makes
+// the call safe to mark durable: its caller giving up doesn't withdraw it,
+// and one that Close drops is replayed. An approval for a step other than
+// the current one is ErrNotCurrent.
 func (ctl *Controller) Approve(ctx context.Context, step int, by string) error {
 	_, err := ctl.actor.Call(ctx, func(id fsmactor.CallID) Event {
 		return Approve{Call: id, Step: step, By: by}

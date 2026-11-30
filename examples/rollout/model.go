@@ -153,19 +153,26 @@ type Approve struct {
 	By   string
 }
 
-// CanaryReady reports that the canary was created.
-type CanaryReady struct{}
+// The outcomes of the cluster's work carry the Attempt that asked for them.
+// A pause and resume asks again, and the cancelled attempt can still answer
+// after it: its outcome is then stale.
 
-// CanaryFailed reports that the canary couldn't be created.
-type CanaryFailed struct{ Err error }
+// CanaryReady reports that create Attempt made the canary.
+type CanaryReady struct{ Attempt int }
 
-// WeightSet reports that Step's traffic weight was set.
-type WeightSet struct{ Step, Weight int }
+// CanaryFailed reports that create Attempt couldn't make the canary.
+type CanaryFailed struct {
+	Attempt int
+	Err     error
+}
 
-// ShiftFailed reports that Step's traffic weight couldn't be set.
+// WeightSet reports that shift Attempt set the traffic weight to Weight.
+type WeightSet struct{ Attempt, Weight int }
+
+// ShiftFailed reports that shift Attempt couldn't set the traffic weight.
 type ShiftFailed struct {
-	Step int
-	Err  error
+	Attempt int
+	Err     error
 }
 
 // Sampled is metrics sample Seq: the canary's error rate, or the error that
@@ -250,12 +257,12 @@ type Effect interface{ effect() }
 // CreateCanary asks for the canary to be created. Its outcome is a
 // CanaryReady or CanaryFailed. It is Preparing's work: leaving Preparing
 // cancels it.
-type CreateCanary struct{}
+type CreateCanary struct{ Attempt int }
 
-// SetWeight asks for Weight percent of the traffic to go to the canary, for
-// Step. Its outcome is a WeightSet or ShiftFailed. It is Shifting's work:
-// leaving Shifting cancels it.
-type SetWeight struct{ Step, Weight int }
+// SetWeight asks for Weight percent of the traffic to go to the canary. Its
+// outcome is a WeightSet or ShiftFailed. It is Shifting's work: leaving
+// Shifting cancels it.
+type SetWeight struct{ Attempt, Weight int }
 
 // Sample asks the metrics source for sample Seq. Its outcome is a Sampled.
 // It is Health's work: leaving Health cancels it.
@@ -388,8 +395,14 @@ type Context struct {
 	Weight int
 	// Bad is how many bad samples in a row there have been.
 	Bad int
-	// BreachedAt is the step the health checks breached their limit at.
-	BreachedAt int
+	// Approvals is the steps approved. The Approval region says whether the
+	// current step is, but a step and its reset are two microsteps, and two
+	// rows: a restart between them would find Approved at a step nobody
+	// approved. This is saved in the same row as the step.
+	Approvals []int
+	// Attempt is the latest create or shift asked for, never reset: an
+	// outcome for any other is stale.
+	Attempt int
 	// Sample is the latest sample asked for, and Judged the latest judged,
 	// neither ever reset: a Sampled is current only if it is the latest asked
 	// for, and only once.
@@ -409,6 +422,7 @@ func NewContext(plan *Plan, p *Policy) *Context {
 func (c *Context) Clone() *Context {
 	d := *c
 	d.Plan = c.Plan.clone()
+	d.Approvals = slices.Clone(c.Approvals)
 	d.Timers = c.Timers.Clone()
 	return &d
 }
@@ -423,6 +437,8 @@ func (c *Context) weightOf(step int) int { return c.Plan.Steps[step-1] }
 func (c *Context) lastStep() bool { return c.Step == len(c.Plan.Steps) }
 
 func (c *Context) gated() bool { return slices.Contains(c.Plan.Gated, c.Step) }
+
+func (c *Context) approved() bool { return slices.Contains(c.Approvals, c.Step) }
 
 // Phase is what an observer needs to know of the rollout's progress.
 type Phase int
@@ -492,6 +508,6 @@ func statusOf(v fsm.View[State], c *Context) Status {
 			st.Health = h
 		}
 	}
-	st.Approved = v.Is(Approved)
+	st.Approved = v.Is(Approved) && c.approved()
 	return st
 }

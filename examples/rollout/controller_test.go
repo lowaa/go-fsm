@@ -3,6 +3,7 @@ package rollout
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -203,7 +204,9 @@ func TestStartFailsWhenTheAuditStoreIsDown(t *testing.T) {
 	audit.down()
 	ctl, err := New(&Config{Plan: testPlan, Cluster: newFakeCluster(), Metrics: newFakeMetrics(), Audit: audit, Clock: &fakeClock{}})
 	require.NoError(t, err)
-	assert.ErrorContains(t, ctl.Run(t.Context()), "commit failed")
+	done := make(chan error, 1)
+	go func() { done <- ctl.Run(t.Context()) }()
+	assert.ErrorContains(t, recv(t, done, "end of Run"), "commit failed")
 }
 
 func TestRestartFromTheAuditLog(t *testing.T) {
@@ -222,6 +225,98 @@ func TestRestartFromTheAuditLog(t *testing.T) {
 	r.sampled(good, nil)
 	r.bake(good)
 	r.shifted(2)
+}
+
+// Step 1 is approved, and the bake promotes to gated step 2. That row is
+// saved, but the store refuses the row of Approval's reset, raised after it,
+// and the controller stops before the retry. The restart finds Approved at
+// step 2, which nobody approved: step 2 must still wait.
+func TestRestartWithAStaleApprovalWaits(t *testing.T) {
+	first := newRig(t, nil)
+	first.toBaking()
+	require.NoError(t, first.ctl.Approve(t.Context(), 1, "alice"))
+	first.expect(KindApprove)
+	first.audit.refuseIf(func(row *Row) bool { return row.Event == "StepStarted" })
+	for first.next().Timer != TimerBake {
+		first.sampled(good, nil)
+	}
+	first.shutDown()
+	last := first.audit.last()
+	require.Equal(t, []State{Shifting, Healthy, Approved}, last.Snapshot.Leaves)
+
+	r := newRig(t, func(c *Config) { c.From = roundTrip(t, last) })
+	r.expect(KindRecover)
+	r.shifted(2)
+	r.bake(good)
+	r.status(Status{Phase: PhaseBaking, Step: 2, Weight: 50, Health: Healthy})
+	assert.Equal(t, []string{"step 2 waits: the step awaits approval"}, r.audit.last().Traffic)
+}
+
+// The approvals the caller stored are replayed after a restart, as Approve's
+// durability relies on.
+func TestRestartReplaysTheStoredApprovals(t *testing.T) {
+	first := newRig(t, nil)
+	first.toBaking()
+	first.bake(good)
+	first.shifted(2)
+	first.shutDown()
+
+	r := newRig(t, func(c *Config) {
+		c.From = roundTrip(t, first.audit.last())
+		c.Approvals = []StoredApproval{{Step: 1, By: "bob"}, {Step: 2, By: "alice"}}
+	})
+	r.expect(KindRecover)
+	r.expect(KindApprove) // step 1's, passed: refused
+	r.expect(KindApprove)
+	r.status(Status{Phase: PhaseBaking, Step: 2, Weight: 50, Health: Healthy, Approved: true})
+	assert.Equal(t, []string{"step 2 approved by alice"}, r.audit.last().Notes)
+}
+
+// A rollback the controller stopped in the middle of carries on after a
+// restart.
+func TestRestartMidRollbackRollsBack(t *testing.T) {
+	first := newRig(t, nil)
+	first.toBaking()
+	require.NoError(t, first.ctl.Abort("by hand"))
+	first.expect(KindAbort)
+	stuck := first.call(opWeight, 0)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	assert.ErrorIs(t, first.ctl.Close(ctx), fsmactor.ErrCloseTimeout)
+	recv(t, stuck.returned, "return of the rollback's call")
+	require.Equal(t, []State{RollingBack}, first.audit.last().Snapshot.Leaves)
+
+	r := newRig(t, func(c *Config) { c.From = roundTrip(t, first.audit.last()) })
+	r.expect(KindRecover)
+	r.phase(PhaseRollingBack)
+	r.rolledBack()
+}
+
+// A shift cancelled by a pause can still succeed after the resume, while the
+// resumed shift is in flight: its answer is stale, so it doesn't end the
+// shift. (A cancelled shift's failure isn't posted at all; one that failed
+// just before the pause can be, after the resume, and the machine test has
+// its attempt guard.)
+func TestPauseMidShiftMakesTheCancelledShiftStale(t *testing.T) {
+	r := newRig(t, nil)
+	r.cluster.stubborn.Store(true)
+	require.NoError(t, r.ctl.Start())
+	r.expect(KindStart)
+	r.call(opCreate, 0).ok()
+	r.expect(KindCanaryReady)
+	cancelled := r.call(opWeight, 25)
+	require.NoError(t, r.ctl.Pause())
+	r.expect(KindPause)
+	require.NoError(t, r.ctl.Resume())
+	r.expect(KindResume)
+	resumed := r.call(opWeight, 25)
+
+	cancelled.ok()
+	r.expectIgnored(KindWeightSet)
+	r.phase(PhaseShifting)
+	resumed.ok()
+	r.expect(KindWeightSet)
+	r.phase(PhaseBaking)
 }
 
 func TestRestartWhileShiftingShiftsAgain(t *testing.T) {
@@ -273,49 +368,54 @@ func TestRestartFromAnOlderRow(t *testing.T) {
 }
 
 // The rollback waits for the shift it cancelled: a shift still finishing
-// could set its weight after the rollback's.
+// could set its weight after the rollback's. The test runs in a synctest
+// bubble, so synctest.Wait returns only once every goroutine is blocked: a
+// rollback that didn't wait would have made its call by then, while the
+// shift is still held.
 func TestRollbackWaitsForTheCancelledShift(t *testing.T) {
-	r := newRig(t, nil)
-	r.cluster.stubborn.Store(true) // the shift's answer comes after its cancel
-	require.NoError(t, r.ctl.Start())
-	r.expect(KindStart)
-	r.call(opCreate, 0).ok()
-	r.expect(KindCanaryReady)
-	shift := r.call(opWeight, 25)
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, nil)
+		r.cluster.stubborn.Store(true) // the shift's answer comes after its cancel
+		require.NoError(t, r.ctl.Start())
+		r.expect(KindStart)
+		r.call(opCreate, 0).ok()
+		r.expect(KindCanaryReady)
+		shift := r.call(opWeight, 25)
 
-	require.NoError(t, r.ctl.Abort("by hand"))
-	r.expect(KindAbort)
-	r.phase(PhaseRollingBack)
-	recv(t, shift.ctx.Done(), "cancel of the shift")
-	none(t, r.cluster.calls, "the rollback's call before the shift has returned")
+		require.NoError(t, r.ctl.Abort("by hand"))
+		r.expect(KindAbort)
+		r.phase(PhaseRollingBack)
+		synctest.Wait()
+		assert.Equal(t, []string{"create 0", "create 0 returned", "weight 25"}, r.cluster.callLog(),
+			"no rollback call while the shift is in flight")
 
-	shift.ok()
-	r.expectIgnored(KindWeightSet) // stale: the machine has left Shifting
-	r.rolledBack()
-	assert.Equal(t, []string{
-		"create 0", "create 0 returned", "weight 25", "weight 25 returned",
-		"weight 0", "weight 0 returned", "delete 0", "delete 0 returned",
-	}, r.cluster.callLog(), "the rollback began once the shift had returned")
+		shift.ok()
+		r.expectIgnored(KindWeightSet) // stale: the machine has left Shifting
+		r.rolledBack()
+		assert.Empty(t, r.cluster.overlapping())
+	})
 }
 
 // Likewise for the create: a canary still being made when the rollout is
 // aborted could otherwise come up after it was deleted.
 func TestRollbackWaitsForTheCancelledCreate(t *testing.T) {
-	r := newRig(t, nil)
-	r.cluster.stubborn.Store(true)
-	require.NoError(t, r.ctl.Start())
-	r.expect(KindStart)
-	create := r.call(opCreate, 0)
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, nil)
+		r.cluster.stubborn.Store(true)
+		require.NoError(t, r.ctl.Start())
+		r.expect(KindStart)
+		create := r.call(opCreate, 0)
 
-	require.NoError(t, r.ctl.Abort("by hand"))
-	r.expect(KindAbort)
-	recv(t, create.ctx.Done(), "cancel of the create")
-	create.ok()
-	r.expectIgnored(KindCanaryReady)
-	r.rolledBack()
-	assert.Equal(t, []string{
-		"create 0", "create 0 returned", "weight 0", "weight 0 returned", "delete 0", "delete 0 returned",
-	}, r.cluster.callLog(), "the rollback began once the create had returned")
+		require.NoError(t, r.ctl.Abort("by hand"))
+		r.expect(KindAbort)
+		synctest.Wait()
+		assert.Equal(t, []string{"create 0"}, r.cluster.callLog(), "no rollback call while the create is in flight")
+
+		create.ok()
+		r.expectIgnored(KindCanaryReady)
+		r.rolledBack()
+		assert.Empty(t, r.cluster.overlapping())
+	})
 }
 
 func TestAbortWhilePausedRollsBack(t *testing.T) {
@@ -349,13 +449,17 @@ func TestShiftFailureRollsBack(t *testing.T) {
 	r.rolledBack()
 }
 
-func TestCanaryFailureFails(t *testing.T) {
+// A create that failed may have left part of a canary, so it rolls back,
+// which deletes it.
+func TestAFailedCreateRollsBackTheCanary(t *testing.T) {
 	r := newRig(t, nil)
 	require.NoError(t, r.ctl.Start())
 	r.expect(KindStart)
 	r.call(opCreate, 0).fail(errBoom)
 	r.expect(KindCanaryFailed)
-	r.status(Status{Phase: PhaseFailed})
+	r.phase(PhaseRollingBack)
+	assert.Equal(t, []string{"rolling back: canary failed: boom"}, r.audit.last().Notes)
+	r.rolledBack()
 	r.shutDown()
 }
 
@@ -445,6 +549,10 @@ func TestNewChecksItsConfig(t *testing.T) {
 	require.ErrorContains(t, err, "not 100")
 	_, err = New(ports(&Config{From: &Row{Version: RowVersion}}))
 	require.ErrorIs(t, err, ErrRow)
+	for _, v := range []int{0, RowVersion + 1} {
+		_, err = New(ports(&Config{From: &Row{Version: v, Context: populated(), Snapshot: &Snapshot{Leaves: []State{Baking, Healthy, Pending}}}}))
+		require.ErrorIs(t, err, ErrRow, "version %d", v)
+	}
 	_, err = New(ports(&Config{From: &Row{Version: RowVersion, Context: populated(), Snapshot: &Snapshot{Leaves: []State{Baking, Healthy}}}}))
 	require.ErrorIs(t, err, ErrRow, "a current row missing a region isn't completed")
 }

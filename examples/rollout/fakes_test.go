@@ -111,9 +111,13 @@ type fakeCluster struct {
 	inflight atomic.Int32
 
 	// log is each call's start and return, in order, for a test of what
-	// waits for what.
-	logMu sync.Mutex
-	log   []string
+	// waits for what. building counts the creates and shifts in flight, and
+	// overlaps records each rollback call (a shift to 0, or a delete) that
+	// started while one was.
+	logMu    sync.Mutex
+	log      []string
+	building int
+	overlaps []string
 
 	// stubborn makes calls ignore their context until the test answers
 	// them, to stage an answer that arrives after the work was cancelled.
@@ -147,10 +151,11 @@ func (f *fakeCluster) DeleteCanary(ctx context.Context) error { return f.call(ct
 func (f *fakeCluster) call(ctx context.Context, o op, weight int) error {
 	c := &clusterCall{op: o, weight: weight, ctx: ctx, reply: make(chan error, 1), returned: make(chan struct{})}
 	name := fmt.Sprintf("%s %d", o, weight)
-	f.record(name)
+	builds := o == opCreate || o == opWeight && weight != 0
+	f.start(name, builds)
 	f.inflight.Add(1)
 	defer func() {
-		f.record(name + " returned")
+		f.finish(name, builds)
 		f.inflight.Add(-1)
 		close(c.returned)
 	}()
@@ -171,10 +176,31 @@ func (f *fakeCluster) call(ctx context.Context, o op, weight int) error {
 	}
 }
 
-func (f *fakeCluster) record(s string) {
+func (f *fakeCluster) start(name string, builds bool) {
 	f.logMu.Lock()
 	defer f.logMu.Unlock()
-	f.log = append(f.log, s)
+	f.log = append(f.log, name)
+	switch {
+	case builds:
+		f.building++
+	case f.building > 0:
+		f.overlaps = append(f.overlaps, name)
+	}
+}
+
+func (f *fakeCluster) finish(name string, builds bool) {
+	f.logMu.Lock()
+	defer f.logMu.Unlock()
+	f.log = append(f.log, name+" returned")
+	if builds {
+		f.building--
+	}
+}
+
+func (f *fakeCluster) overlapping() []string {
+	f.logMu.Lock()
+	defer f.logMu.Unlock()
+	return slices.Clone(f.overlaps)
 }
 
 func (f *fakeCluster) callLog() []string {

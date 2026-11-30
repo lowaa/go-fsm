@@ -78,13 +78,13 @@ var (
 	stopSample = StopTimer{TimerSample}
 )
 
-// toFirstBake is the start of every scenario: the canary is made, step 1's
-// weight set, and its bake timer, generation 2, armed. The sample timer is
-// generation 1.
+// toFirstBake is the start of every scenario: the canary is made by attempt
+// 1, step 1's weight set by attempt 2, and its bake timer, generation 2,
+// armed. The sample timer is generation 1.
 var toFirstBake = []move{
-	{Start{}, []State{Preparing}, []Effect{CreateCanary{}}},
-	{CanaryReady{}, shifting, []Effect{SetWeight{1, 25}, sampleTimer(1)}},
-	{WeightSet{1, 25}, baking, []Effect{bakeTimer(2)}},
+	{Start{}, []State{Preparing}, []Effect{CreateCanary{1}}},
+	{CanaryReady{1}, shifting, []Effect{SetWeight{2, 25}, sampleTimer(1)}},
+	{WeightSet{2, 25}, baking, []Effect{bakeTimer(2)}},
 }
 
 func TestMachineScenarios(t *testing.T) {
@@ -95,14 +95,14 @@ func TestMachineScenarios(t *testing.T) {
 		{"a good rollout, its gated step approved and promoted", []move{
 			{Timeout{TimerSample, 1}, baking, []Effect{Sample{1}, sampleTimer(3)}},
 			{Sampled{1, good, nil}, baking, nil},
-			{Timeout{TimerBake, 2}, shifting, []Effect{stopBake, SetWeight{2, 50}}},
-			{WeightSet{2, 50}, baking, []Effect{bakeTimer(4)}},
+			{Timeout{TimerBake, 2}, shifting, []Effect{stopBake, SetWeight{3, 50}}},
+			{WeightSet{3, 50}, baking, []Effect{bakeTimer(4)}},
 			// Step 2 is gated: the bake ends, and starts over.
 			{Timeout{TimerBake, 4}, baking, []Effect{stopBake, bakeTimer(5)}},
 			{Approve{Call: 9, Step: 2, By: "alice"}, []State{Baking, Healthy, Approved}, nil},
 			// Promote's reply waits for the weight.
-			{Promote{Call: 7}, shifting, []Effect{stopBake, Defer{7}, SetWeight{3, 100}}},
-			{WeightSet{3, 100}, baking, []Effect{Reply{Call: 7, Value: 100}, bakeTimer(6)}},
+			{Promote{Call: 7}, shifting, []Effect{stopBake, Defer{7}, SetWeight{4, 100}}},
+			{WeightSet{4, 100}, baking, []Effect{Reply{Call: 7, Value: 100}, bakeTimer(6)}},
 			{Timeout{TimerBake, 6}, []State{Done}, []Effect{stopSample, stopBake}},
 		}},
 		{"a breach rolls back", []move{
@@ -131,18 +131,18 @@ func TestMachineScenarios(t *testing.T) {
 			{Timeout{TimerBake, 2}, []State{Baking, Degraded, Pending}, nil},
 		}},
 		{"a promote that can't promote is told why", []move{
-			{Timeout{TimerBake, 2}, shifting, []Effect{stopBake, SetWeight{2, 50}}},
+			{Timeout{TimerBake, 2}, shifting, []Effect{stopBake, SetWeight{3, 50}}},
 			{Promote{Call: 7}, shifting, []Effect{Reply{Call: 7, Err: ErrNotBaking}}},
-			{WeightSet{2, 50}, baking, []Effect{bakeTimer(3)}},
+			{WeightSet{3, 50}, baking, []Effect{bakeTimer(3)}},
 			{Promote{Call: 8}, baking, []Effect{stopBake,
 				Reply{Call: 8, Err: fmt.Errorf("%w: the step awaits approval", ErrNotPromoted)}, bakeTimer(4)}},
 			{Approve{Call: 9, Step: 3, By: "bob"}, baking, []Effect{
 				Reply{Call: 9, Err: fmt.Errorf("%w: approved step 3, at step 2", ErrNotCurrent)}}},
 		}},
 		{"a shift that fails rolls back, and answers the promote waiting on it", []move{
-			{Promote{Call: 7}, shifting, []Effect{stopBake, Defer{7}, SetWeight{2, 50}}},
-			{ShiftFailed{1, errBoom}, shifting, nil}, // step 1's: stale
-			{ShiftFailed{2, errBoom}, []State{RollingBack}, []Effect{stopSample, RollBack{}, Reply{Call: 7, Err: ErrRolledBack}}},
+			{Promote{Call: 7}, shifting, []Effect{stopBake, Defer{7}, SetWeight{3, 50}}},
+			{ShiftFailed{2, errBoom}, shifting, nil}, // step 1's: stale
+			{ShiftFailed{3, errBoom}, []State{RollingBack}, []Effect{stopSample, RollBack{}, Reply{Call: 7, Err: ErrRolledBack}}},
 			{Promote{Call: 8}, []State{RollingBack}, []Effect{Reply{Call: 8, Err: ErrNotBaking}}},
 			{Pause{}, []State{RollingBack}, nil},
 			{RolledBack{errBoom}, []State{Failed}, nil},
@@ -160,11 +160,11 @@ func TestMachineScenarios(t *testing.T) {
 			{Timeout{TimerSample, 5}, baking, []Effect{Sample{2}, sampleTimer(6)}},
 		}},
 		{"stale outcomes change nothing", []move{
-			{WeightSet{1, 25}, baking, nil},
+			{WeightSet{2, 25}, baking, nil},
 			{Timeout{TimerBake, 1}, baking, nil},
 			{Timeout{TimerSample, 2}, baking, nil},
 			{Sampled{0, bad, nil}, baking, nil},
-			{CanaryReady{}, baking, nil},
+			{CanaryReady{1}, baking, nil},
 			{Start{}, baking, nil},
 			{Resume{}, baking, nil},
 		}},
@@ -176,6 +176,54 @@ func TestMachineScenarios(t *testing.T) {
 			play(t, m, tc.moves)
 		})
 	}
+}
+
+// A pause cancels the work in flight, and the resume asks again: the
+// cancelled attempt's outcome, which can still come, is stale.
+func TestPauseAndResumeMakeTheCancelledAttemptStale(t *testing.T) {
+	m := newMachine(t)
+	play(t, m, []move{
+		{Start{}, []State{Preparing}, []Effect{CreateCanary{1}}},
+		{Pause{}, []State{Paused}, nil},
+		{Resume{}, []State{Preparing}, []Effect{CreateCanary{2}}},
+		{CanaryFailed{1, errBoom}, []State{Preparing}, nil},
+		{CanaryReady{1}, []State{Preparing}, nil},
+		{CanaryReady{2}, shifting, []Effect{SetWeight{3, 25}, sampleTimer(1)}},
+		{Pause{}, []State{Paused}, []Effect{stopSample}},
+		{Resume{}, shifting, []Effect{SetWeight{4, 25}, sampleTimer(2)}},
+		{ShiftFailed{3, errBoom}, shifting, nil},
+		{WeightSet{3, 25}, shifting, nil},
+		{WeightSet{4, 25}, baking, []Effect{bakeTimer(3)}},
+	})
+}
+
+// A create that fails may have left part of a canary: it rolls back, which
+// deletes it.
+func TestAFailedCreateRollsBack(t *testing.T) {
+	m := newMachine(t)
+	play(t, m, []move{
+		{Start{}, []State{Preparing}, []Effect{CreateCanary{1}}},
+		{CanaryFailed{1, errBoom}, []State{RollingBack}, []Effect{RollBack{}}},
+		{RolledBack{}, []State{Failed}, nil},
+	})
+}
+
+// Approved left over from step 1, which a restart can restore when the
+// store refused the row of its reset, is put right by Recover, and doesn't
+// let gated step 2 promote before it.
+func TestAStaleApprovalIsNotStep2s(t *testing.T) {
+	c := populated()
+	c.Promoting, c.Approvals = 0, []int{1}
+	m, err := NewDefinition().Restore(c, &Snapshot{Leaves: []State{Baking, Healthy, Approved}}, nil)
+	require.NoError(t, err)
+	gen, _ := m.Context().Timers.Gen(TimerBake)
+	_, err = m.Fire(context.Background(), Timeout{TimerBake, gen})
+	require.NoError(t, err)
+	assert.Equal(t, 2, m.Context().Step, "waits for step 2's approval")
+
+	_, err = m.Fire(context.Background(), Recover{})
+	require.NoError(t, err)
+	assert.Equal(t, []State{Baking, Healthy, Pending}, m.Configuration())
 }
 
 func TestRecoverRestartsTheWorkOfWhereItWas(t *testing.T) {
@@ -218,7 +266,8 @@ func TestPlanValidate(t *testing.T) {
 
 func populated() *Context {
 	c := NewContext(&testPlan, &testPolicy)
-	c.Step, c.Weight, c.Bad, c.Sample, c.Promoting = 2, 50, 1, 4, 7
+	c.Step, c.Weight, c.Bad, c.Sample, c.Promoting, c.Attempt = 2, 50, 1, 4, 7, 3
+	c.Approvals = []int{2}
 	c.Timers.Arm(TimerBake)
 	c.Timers.Arm(TimerSample)
 	return c
@@ -255,16 +304,16 @@ func TestExhaustive(t *testing.T) {
 func exploration() *fsmtest.Exploration[State, Event, *Context, Effect] {
 	return &fsmtest.Exploration[State, Event, *Context, Effect]{
 		NewCtx: func() *Context { return NewContext(&testPlan, &testPolicy) },
-		// The step, the weight and the run of bad samples, and whether a sample is awaited, decide what the
-		// machine does next, and are bounded; the counters and generations
-		// only grow, and are left out.
+		// The step, the weight, the run of bad samples, the approvals, and
+		// whether a sample is awaited, decide what the machine does next, and
+		// are bounded; the counters and generations only grow, and are left
+		// out.
 		Key: func(c *Context) string {
-			return fmt.Sprint(c.Step, c.Weight, c.Bad, c.BreachedAt, c.Promoting != 0, c.Sample > c.Judged)
+			return fmt.Sprint(c.Step, c.Weight, c.Bad, c.Approvals, c.Promoting != 0, c.Sample > c.Judged)
 		},
 		Start: Start{},
 		Events: []Event{
-			Start{}, Pause{}, Resume{}, Abort{Reason: "by hand"}, Recover{},
-			Promote{Call: 7}, CanaryReady{}, CanaryFailed{Err: errBoom},
+			Start{}, Pause{}, Resume{}, Abort{Reason: "by hand"}, Recover{}, Promote{Call: 7},
 			RolledBack{}, RolledBack{Err: errBoom}, RestartBake{}, StepStarted{},
 		},
 		EventsFor: currentAndStale,
@@ -272,7 +321,7 @@ func exploration() *fsmtest.Exploration[State, Event, *Context, Effect] {
 		Reach: []State{Idle, Preparing, Shifting, Baking, Healthy, Degraded, Breached,
 			Pending, Approved, Paused, RollingBack, Done, Failed},
 		Invariant: invariant,
-		Step:      setsWeightOnce,
+		Step:      stepRules,
 		OnCommit:  rowsHaveTheirRegionsNotes,
 	}
 }
@@ -286,35 +335,43 @@ func currentAndStale(c *Context) []Event {
 	for _, seq := range []int{c.Sample, c.Sample - 1} {
 		events = append(events, Sampled{seq, good, nil}, Sampled{seq, bad, nil}, Sampled{seq, 0, errBoom})
 	}
-	for _, step := range []int{c.Step, c.Step - 1} {
-		if step >= 1 {
-			events = append(events, WeightSet{step, c.weightOf(step)})
-		}
-		events = append(events, ShiftFailed{step, errBoom})
+	weight := 0
+	if c.Step > 0 {
+		weight = c.weightOf(c.Step)
+	}
+	for _, a := range []int{c.Attempt, c.Attempt - 1} {
+		events = append(events, CanaryReady{a}, CanaryFailed{a, errBoom}, WeightSet{a, weight}, ShiftFailed{a, errBoom})
 	}
 	return append(events, Approve{Call: 9, Step: c.Step, By: "alice"}, Approve{Call: 9, Step: c.Step + 1, By: "alice"})
 }
 
-// seeds are configurations the events alone never leave the machine in. A
-// breach raises its Abort in the same Fire, so Breached is never where a Fire
-// ends; but an audit row can be saved there, when the store refuses the
-// Abort's row, and a restart restores it.
+// seeds are configurations the events alone never leave the machine in, but
+// a restart can restore: a microstep's row saved, and the store refusing the
+// next, raised one's, before the controller closed.
+//   - A breach raises its Abort in the same Fire, so Breached is never where a
+//     Fire ends; but the breach's row can be the last saved.
+//   - The step after an approved one raises StepStarted to reset Approval, so
+//     Approved at step 2 with only step 1 approved can be the last saved.
 func seeds() []fsmtest.Seed[State, *Context] {
 	breached := populated()
-	breached.Bad, breached.BreachedAt, breached.Promoting = 2, 2, 0
+	breached.Bad, breached.Promoting = 2, 0
 	paused := populated()
 	paused.Promoting = 0
+	stale := populated()
+	stale.Promoting, stale.Approvals = 0, []int{1}
 	return []fsmtest.Seed[State, *Context]{
 		{Snapshot: &Snapshot{Leaves: []State{Baking, Breached, Approved}}, Ctx: breached},
 		{Snapshot: &Snapshot{Leaves: []State{Shifting, Breached, Pending}}, Ctx: breached},
 		{Snapshot: &Snapshot{Leaves: []State{Paused}, History: map[State][]State{
 			Rollout: {Baking, Degraded, Approved},
 		}}, Ctx: paused},
+		{Snapshot: &Snapshot{Leaves: []State{Baking, Healthy, Approved}}, Ctx: stale},
+		{Snapshot: &Snapshot{Leaves: []State{Shifting, Healthy, Approved}}, Ctx: stale},
 	}
 }
 
-// invariant: the weight never exceeds 100, nor the current step's weight, and
-// no step is promoted while Health is Breached.
+// invariant: the weight never exceeds 100, nor the current step's weight,
+// and every gated step passed was approved.
 func invariant(v fsm.View[State], c *Context) error {
 	limit := 0
 	if c.Step > 0 {
@@ -325,19 +382,30 @@ func invariant(v fsm.View[State], c *Context) error {
 		return fmt.Errorf("weight %d over 100", c.Weight)
 	case c.Weight > limit:
 		return fmt.Errorf("weight %d over step %d's %d", c.Weight, c.Step, limit)
-	case v.Is(Breached) && c.Step != c.BreachedAt:
-		return fmt.Errorf("promoted to step %d while breached at %d", c.Step, c.BreachedAt)
+	}
+	for _, g := range c.Plan.Gated {
+		passed := g < c.Step || g == c.Step && v.Is(Done)
+		if passed && !slices.Contains(c.Approvals, g) {
+			return fmt.Errorf("gated step %d passed, approved %v", g, c.Approvals)
+		}
 	}
 	return nil
 }
 
-// setsWeightOnce: no step sets the weight twice, as a shift and a rollback
-// both do.
-func setsWeightOnce(s *fsmtest.Step[State, Event, *Context, Effect]) error {
+// stepRules: no step sets the weight twice, as a shift and a rollback both
+// do, and none from a configuration where Health is Breached sends the
+// canary more traffic: nothing is promoted while it's breached.
+func stepRules(s *fsmtest.Step[State, Event, *Context, Effect]) error {
+	breached := slices.Contains(s.From.Leaves, Breached)
 	n := 0
 	for _, f := range s.Effects {
-		switch f.(type) {
-		case SetWeight, RollBack:
+		switch f := f.(type) {
+		case SetWeight:
+			n++
+			if breached {
+				return fmt.Errorf("%T sets the weight to %d while breached", s.Event, f.Weight)
+			}
+		case RollBack:
 			n++
 		}
 	}
@@ -349,8 +417,13 @@ func setsWeightOnce(s *fsmtest.Step[State, Event, *Context, Effect]) error {
 
 // rowsHaveTheirRegionsNotes maps every commit to its audit row, and checks
 // that the row has all its notes, each under its own region, and that every
-// choice the machine went through said why.
+// choice the machine went through said why. It also checks the one rule
+// that needs the context from before a microstep, which a commit has and a
+// Step doesn't: none from Breached moves on to a later step.
 func rowsHaveTheirRegionsNotes(_ context.Context, c *fsm.Commit[State, Event, *Context]) error {
+	if !c.Start && slices.Contains(c.From.Leaves, Breached) && c.After.Step > c.Before.Step {
+		return fmt.Errorf("promoted to step %d while breached at %d", c.After.Step, c.Before.Step)
+	}
 	row := rowOf(c)
 	want := map[State][]string{}
 	for _, n := range c.Notes {
