@@ -10,7 +10,8 @@ import (
 )
 
 // Runner gets each effect, in order, on the actor's goroutine, with the
-// event that emitted it and the machine as the event left it. ctx is the
+// event the actor handled, which emitted it or raised the event that did,
+// and the machine as that event left it. ctx is the
 // actor's, cancelled at Close, for a quick effect that does I/O. Slow work
 // goes through s.Work, so the actor tracks it. Run may Post to the actor,
 // but must not Call or Inspect it, which would wait for the goroutine Run

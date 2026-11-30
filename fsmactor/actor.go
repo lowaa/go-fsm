@@ -58,14 +58,17 @@ type Config[State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.Cloner[Ctx]
 
 // Step is what the Runner is given with each of an event's effects: the
 // event, and the machine and its context as the event's Fire left them,
-// after its last microstep, raised events' included. The Runner is given
-// the same Step for each of the event's effects. It must not keep the Step
-// or View, or keep or change Ctx.
+// after its last microstep that committed, raised events' included. The
+// Runner is given the same Step for each of the event's effects. It must
+// not keep the Step or View, or keep or change Ctx. View and Ctx are the
+// live machine and context, for the actor's goroutine only: work started
+// through Work copies what it needs from them rather than capturing them.
 type Step[State comparable, Event, Ctx any] struct {
 	Event Event
 	// Start is set for the machine's own start: when Run started the
-	// machine, or found it started already, as a restored machine is. Event
-	// is then Config.Start, and for a restored machine nothing was fired.
+	// machine, and so for Start's effects. AfterEvent's is set too when Run
+	// found the machine started already, as a restored machine is, and
+	// nothing was fired.
 	Start bool
 	View  fsm.View[State]
 	Ctx   Ctx
