@@ -9,5 +9,5 @@
 ./examples/telephone/cmd/telephone 90.3
 ./fsmactor 99.2
 ./fsmslog 100.0
-./fsmtest 99.7
+./fsmtest 99.8
 total 98.7
