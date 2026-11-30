@@ -251,7 +251,8 @@ type Taken[State comparable] struct {
 	Region State
 	From   State
 	// To is where the transition landed after its choices: a history state
-	// stays as it is. It is the zero value for an internal transition.
+	// stays as it is, and the states it led to are in Microstep.To and
+	// Commit.After. It is the zero value for an internal transition.
 	To State
 	// Branches names the choice branches it took, in order.
 	Branches []string

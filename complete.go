@@ -7,24 +7,62 @@ import (
 
 // Complete fills in a partial snapshot: every composite, and every region of
 // a parallel state, that has no active leaf gets its default entry, worked
-// out as Start would but with no action run. History records are kept as
-// given, once checked as Restore checks them. It errors, wrapping
-// ErrInvalidSnapshot, on leaves it can't complete: an unknown state, a state
-// that isn't a leaf, or two leaves in one composite.
+// out as Start would but with no action run. A deep history record is filled
+// in the same way, inside its parent, so a snapshot saved before a region was
+// added completes whole. A shallow record names one child, so is kept as
+// given. The records are then checked as Restore checks them. It errors,
+// wrapping ErrInvalidSnapshot, on what it can't complete: an unknown state, a
+// state that isn't a leaf, two leaves in one composite, or a bad record.
 // The result is for Restore, which stays strict.
 func (d *Definition[S, K, E, C, F]) Complete(snap *Snapshot[S]) (*Snapshot[S], error) {
 	if snap == nil {
 		return nil, fmt.Errorf("%w: no snapshot", ErrInvalidSnapshot)
 	}
-	e := newEntry(d, nil)
-	if err := d.seed(e, snap.Leaves); err != nil {
+	leaves, err := d.fill(snap.Leaves, d.root)
+	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidSnapshot, err)
 	}
-	e.add(d.root)
+	out := &Snapshot[S]{Leaves: leaves, History: map[S][]S{}}
+	var deep []int
+	for pid, rec := range snap.History {
+		out.History[pid] = slices.Clone(rec)
+		// An unknown parent, or an empty record, has no region to fill:
+		// it's left for the check below to reject, as Restore would.
+		if p, ok := d.index[pid]; ok && d.states[p].deepH >= 0 && len(rec) > 0 {
+			deep = append(deep, p)
+		}
+	}
+	// In document order, so a snapshot with several bad records always
+	// reports the same one.
+	for _, p := range d.byOrder(deep) {
+		pid := d.states[p].id
+		if out.History[pid], err = d.fill(snap.History[pid], p); err != nil {
+			return nil, fmt.Errorf("%w: deep record for %v: %w", ErrInvalidSnapshot, pid, err)
+		}
+	}
+	// The result is checked as Restore would check it, so it always
+	// restores.
+	if _, err := d.restoreRecords(out.History); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidSnapshot, err)
+	}
+	return out, nil
+}
+
+// fill returns leaves with the default entry of every composite and region
+// at or below top that has none active, in document order.
+func (d *Definition[S, K, E, C, F]) fill(given []S, top int) ([]S, error) {
+	e := newEntry(d, nil)
+	if err := d.seed(e, given); err != nil {
+		return nil, err
+	}
+	e.add(top)
 	// Document order, so a composite is filled before the states inside what
 	// it adds are looked at. descend completes whatever it adds.
 	for _, i := range d.byOrder(slices.Clone(e.list)) {
 		n := d.states[i]
+		if !d.within(i, top) {
+			continue
+		}
 		switch n.typ {
 		case Composite:
 			if !slices.ContainsFunc(n.children, func(c int) bool { return e.set[c] }) {
@@ -41,16 +79,7 @@ func (d *Definition[S, K, E, C, F]) Complete(snap *Snapshot[S]) (*Snapshot[S], e
 			leaves = append(leaves, d.states[i].id)
 		}
 	}
-	// The records are kept as given, but checked as Restore would, so the
-	// result always restores.
-	if _, err := d.restoreRecords(snap.History); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrInvalidSnapshot, err)
-	}
-	out := &Snapshot[S]{Leaves: leaves, History: map[S][]S{}}
-	for p, rec := range snap.History {
-		out.History[p] = slices.Clone(rec)
-	}
-	return out, nil
+	return leaves, nil
 }
 
 // seed enters the leaves and their ancestors, rejecting what can't be

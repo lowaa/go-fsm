@@ -111,7 +111,7 @@ func restore(def *Definition, row *Row, opts *fsm.Options[State, Event]) (*Machi
 	snap := row.Snapshot
 	if row.Version < approvalVersion {
 		var err error
-		if snap, err = complete(def, snap); err != nil {
+		if snap, err = def.Complete(snap); err != nil {
 			return nil, fmt.Errorf("%w: version %d: %w", ErrRow, row.Version, err)
 		}
 	}
@@ -120,20 +120,4 @@ func restore(def *Definition, row *Row, opts *fsm.Options[State, Event]) (*Machi
 		return nil, fmt.Errorf("%w: %w", ErrRow, err)
 	}
 	return m, nil
-}
-
-// complete fills in the regions an older snapshot lacks: its leaves, and the
-// records of its deep history. Complete keeps history records as given, and
-// rejects one that is missing a region as Restore does, so each record is
-// completed as a configuration of its own first.
-func complete(def *Definition, snap *Snapshot) (*Snapshot, error) {
-	full := &Snapshot{Leaves: snap.Leaves, History: map[State][]State{}}
-	for parent, rec := range snap.History {
-		c, err := def.Complete(&Snapshot{Leaves: rec})
-		if err != nil {
-			return nil, fmt.Errorf("history of %v: %w", parent, err)
-		}
-		full.History[parent] = c.Leaves
-	}
-	return def.Complete(full)
 }

@@ -2,6 +2,13 @@
 
 What each release changed. A **breaking** change says how to move to it. Before 1.0, a minor release may break the API. The design behind each change is in `docs/design.md` (its Decisions) and `docs/fsmactor.md`.
 
+## Unreleased
+
+### Changed
+- **`Complete` fills in deep history records,** as it does the leaves. A snapshot saved before a definition gained a region lacks it in its deep records too, and `Complete` used to reject it. Each record now gets the missing region's default, inside its parent; shallow records are kept as given, and `Restore` stays strict. A snapshot that completed before completes the same.
+- **`fsmslog` logs the choice branches taken,** with the transition that took them: `Idle --go--> Pick [busy]`. A transition with no choice logs as before.
+- **`Taken.To`'s doc says where a re-entry through history landed:** in `Microstep.To` and `Commit.After`. `To` stays the history state.
+
 ## v0.7.0
 
 ### Added

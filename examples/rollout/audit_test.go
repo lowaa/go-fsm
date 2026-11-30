@@ -19,16 +19,12 @@ func roundTrip(t *testing.T, row *Row) *Row {
 }
 
 // A paused row from before the Approval region existed has a deep history
-// record without it too, which Complete alone rejects: each record is
-// completed first.
+// record without it too, which Complete fills in as it does the leaves.
 func TestCompleteFillsInTheHistoryOfAnOlderRow(t *testing.T) {
 	old := &Row{Version: 1, Context: populated(), Snapshot: &Snapshot{
 		Leaves:  []State{Paused},
 		History: map[State][]State{Rollout: {Baking, Degraded}},
 	}}
-	_, err := NewDefinition().Complete(old.Snapshot)
-	require.Error(t, err, "Complete keeps the record as given")
-
 	m, err := restore(NewDefinition(), roundTrip(t, old), nil)
 	require.NoError(t, err)
 	assert.Equal(t, []State{Paused}, m.Configuration())

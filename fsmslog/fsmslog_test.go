@@ -113,6 +113,21 @@ func TestLogsMicrostepsAndDrops(t *testing.T) {
 	assert.Equal(t, []any{"Busy"}, got[3]["in"])
 }
 
+// A choice's route is logged with the transition that took it, and a
+// transition with no choice as it is.
+func TestLogsTheBranchesTaken(t *testing.T) {
+	var buf bytes.Buffer
+	o := fsmslog.New[state, kind, event](logger(&buf))
+	o.Microstep(&fsm.Microstep[state, event]{Event: event{goKind}, Taken: []fsm.Taken[state]{
+		{Name: "Idle --go--> Pick", Branches: []string{"busy", "then idle"}},
+		{Name: "Busy --go--> Pick", Branches: []string{"busy"}},
+		{Name: "Busy --go--> Idle"},
+	}})
+	got := lines(t, &buf)
+	require.Len(t, got, 1)
+	assert.Equal(t, []any{"Idle --go--> Pick [busy, then idle]", "Busy --go--> Pick [busy]", "Busy --go--> Idle"}, got[0]["transitions"])
+}
+
 // An event type that is an interface, as most are, may start a machine as
 // nil: the engine never asks its kind, and the log says it had none.
 type anyEvent = fsm.HasKind[kind]
