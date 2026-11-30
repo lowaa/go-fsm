@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -48,6 +49,11 @@ func fallbackDef(t *testing.T, kick ...ev) *tdef {
 			// Two microsteps take a fallback: the first is the one reported.
 			{Name: "twice", From: "a1", On: "twice", Type: fsm.Internal, Do: []tact{{Name: "raise", Fn: func(_ context.Context, _ *tctx, _ ev, o fsm.Out[string, ev, string]) { o.Raise("again") }}}},
 			{Name: "refuse twice", From: "Root", On: "twice", Type: fsm.Internal, Do: nop},
+			// Raises again twice, which takes the same pair twice in one Fire.
+			{Name: "double", From: "a1", On: "double", Type: fsm.Internal, Do: []tact{{Name: "raise twice", Fn: func(_ context.Context, _ *tctx, _ ev, o fsm.Out[string, ev, string]) {
+				o.Raise("again")
+				o.Raise("again")
+			}}}},
 			// The same, then a raised event nothing handles.
 			{Name: "boom", From: "a1", On: "boom", Type: fsm.Internal, Do: []tact{{Name: "raise", Fn: func(_ context.Context, _ *tctx, _ ev, o fsm.Out[string, ev, string]) { o.Raise("nobody") }}}},
 			{Name: "refuse boom", From: "Root", On: "boom", Type: fsm.Internal, Do: nop},
@@ -84,7 +90,7 @@ func fallbackProblems(r *Report[string, ev]) []Problem[string, ev] {
 func TestExhaustReportsAFallbackBesideARegionsTransition(t *testing.T) {
 	r := Exhaust(fallbackDef(t), &Exploration[string, ev, *tctx, string]{NewCtx: newCtx, Start: ev("start"), Events: fallbackEvents, Workers: 1})
 	got := fallbackProblems(r)
-	require.Len(t, got, 6, "go, again and twice in a1, each with b1 and with b2: %v", got)
+	require.Len(t, got, 8, "go, again, and twice's two pairs in a1, each with b1 and with b2: %v", got)
 
 	goP := got[0]
 	assert.Equal(t, ev("go"), goP.Event)
@@ -99,11 +105,15 @@ func TestExhaustReportsAFallbackBesideARegionsTransition(t *testing.T) {
 	assert.Equal(t, ev("again"), got[1].Event)
 	assert.Equal(t, []string{"a1", "b1"}, got[1].Reached.Leaves)
 
+	// twice takes a pair, then raises again, which takes another: each is a
+	// problem of its own, in the order taken.
 	assert.Equal(t, ev("twice"), got[2].Event)
-	assert.ErrorContains(t, got[2].Err, "refuse twice (from Root, internal) ran beside twice (from a1, internal)")
+	assert.ErrorContains(t, got[2].Err, "on twice, refuse twice (from Root, internal) ran beside twice (from a1, internal)")
+	assert.Equal(t, ev("twice"), got[3].Event)
+	assert.ErrorContains(t, got[3].Err, "on again, refuse again")
 
-	// The same three, with b2: every occurrence is in the Report.
-	for i, p := range got[3:] {
+	// The same four, with b2: every occurrence is in the Report.
+	for i, p := range got[4:] {
 		assert.Equal(t, got[i].Err.Error(), p.Err.Error())
 		assert.Equal(t, []string{"a1", "b2"}, p.Snapshot.Leaves)
 	}
@@ -222,4 +232,26 @@ func TestFallbackPairsAreToldApartByKind(t *testing.T) {
 	require.Len(t, f.errs, 2, f.all())
 	assert.Contains(t, f.errs[0], "on x,")
 	assert.Contains(t, f.errs[1], "on y,")
+}
+
+// An Allow that accepts one pair doesn't hide another in the same Fire.
+func TestAllowingOnePairKeepsTheOthersInItsFire(t *testing.T) {
+	twice := func(p Problem[string, ev]) bool {
+		return errors.Is(p.Err, ErrFallback) && strings.Contains(p.Err.Error(), "refuse twice")
+	}
+	f := &fakeTB{}
+	assert.False(t, AssertExhaustive(f, fallbackDef(t), &Exploration[string, ev, *tctx, string]{
+		NewCtx: newCtx, Start: ev("start"), Events: []ev{"twice"},
+		Allow: []func(Problem[string, ev]) bool{twice, IsUnhandled[string, ev]},
+	}))
+	require.Len(t, f.errs, 1, f.all())
+	assert.Contains(t, f.errs[0], "on again, refuse again")
+}
+
+// A pair taken twice in one Fire is one problem: the problem is the pair.
+func TestAPairTakenTwiceInAFireIsOneProblem(t *testing.T) {
+	r := Exhaust(fallbackDef(t), &Exploration[string, ev, *tctx, string]{NewCtx: newCtx, Start: ev("start"), Events: []ev{"double"}, Workers: 1})
+	got := fallbackProblems(r)
+	require.Len(t, got, 1, "%v", got)
+	assert.ErrorContains(t, got[0].Err, "on again, refuse again")
 }

@@ -60,9 +60,10 @@ const (
 	// proper ancestor of another's source, its Err wrapping ErrFallback. As
 	// each active leaf's search stops at its first candidate, the outer one
 	// was reached from another region's leaf: a fallback declared above a
-	// parallel state, running beside the region's own transition. It is
-	// reported even when a later microstep of its Fire failed, and for every
-	// event that takes the pair; AssertExhaustive prints each pair once.
+	// parallel state, running beside the region's own transition. Each pair
+	// of transitions an event takes is a problem of its own, in the order
+	// taken, reported even when a later microstep of its Fire failed, and for
+	// every event that takes it; AssertExhaustive prints each pair once.
 	Fallback
 )
 
@@ -308,7 +309,7 @@ func (x *explorer[S, K, E, C, F]) start() bool {
 		} else {
 			// A microstep that took a fallback committed, so the machine
 			// started, and has a configuration to report it at.
-			if fb.found != nil {
+			if len(fb.found) > 0 {
 				x.reportFallback(outcome[S, C, F]{snap: x.normalise(m.Snapshot()), fallback: fb.found}, src)
 			}
 			x.report.Problems = append(x.report.Problems, Problem[S, E]{Kind: StartFailed, Event: x.x.Start, Err: err, Seed: -1})
@@ -458,8 +459,8 @@ type outcome[S comparable, C, F any] struct {
 	// effects are the step's, kept only for a Step check.
 	effects []F
 	err     error
-	// fallback is the step's Fallback problem, or nil.
-	fallback error
+	// fallback is the step's Fallback problems' errors, one a pair.
+	fallback []error
 	// dup is an outcome already seen, which keeps nothing else.
 	dup bool
 }
@@ -627,7 +628,7 @@ func (x *explorer[S, K, E, C, F]) explore(it item[S, C], w *explored[S, E, C, F]
 	w.outcomes = make([]outcome[S, C, F], len(w.events))
 	fb := x.fallbacks()
 	for j, ev := range w.events {
-		fb.found = nil
+		fb.found = nil // a Fire's own pairs
 		m, err := x.def.Restore(it.ctx.Clone(), it.snap, fb.opts)
 		var res *fsm.Result[E, F]
 		if err == nil {
@@ -639,7 +640,7 @@ func (x *explorer[S, K, E, C, F]) explore(it item[S, C], w *explored[S, E, C, F]
 			// A later microstep failing doesn't undo the fallback an earlier
 			// one took, and an Allow that accepts the failure, such as
 			// IsUnhandled, mustn't hide it.
-			if fb.found != nil {
+			if len(fb.found) > 0 {
 				w.outcomes[j].snap = x.normalise(m.Snapshot())
 				w.outcomes[j].fallback = fb.found
 			}
@@ -675,20 +676,19 @@ func (x *explorer[S, K, E, C, F]) merge(it item[S, C], w *explored[S, E, C, F]) 
 	}
 }
 
-// reportFallback reports the outcome's Fallback problem, if it has one. A
+// reportFallback reports the outcome's Fallback problems, one a pair. A
 // step that reached a configuration already seen counts, as the problem is
 // in the step, not where it lands.
 func (x *explorer[S, K, E, C, F]) reportFallback(o outcome[S, C, F], src source[S, E]) {
-	if o.fallback == nil {
-		return
-	}
 	at := src.from
 	if at == nil {
 		at = o.snap
 	}
-	x.report.Problems = append(x.report.Problems, Problem[S, E]{
-		Kind: Fallback, Snapshot: at, Event: src.ev, Reached: o.snap, Err: o.fallback, Seed: src.seed,
-	})
+	for _, err := range o.fallback {
+		x.report.Problems = append(x.report.Problems, Problem[S, E]{
+			Kind: Fallback, Snapshot: at, Event: src.ev, Reached: o.snap, Err: err, Seed: src.seed,
+		})
+	}
 }
 
 // fallbacks makes the options a worker fires with: the owner's Observer, if
@@ -704,28 +704,30 @@ func (x *explorer[S, K, E, C, F]) fallbacks() *fallbackCheck[S, E] {
 	return fb
 }
 
-// fallbackCheck watches one machine at a time for a microstep that took a
-// transition from a proper ancestor of another's source, keeping the first.
+// fallbackCheck watches one machine at a time for microsteps that took a
+// transition from a proper ancestor of another's source. It keeps every
+// distinct pair, each its own problem, so an Allow that accepts one pair
+// can't hide another in the same Fire.
 type fallbackCheck[S comparable, E any] struct {
 	inside func(s, anc S) bool
 	kind   func(ev E) any
 	opts   *fsm.Options[S, E]
-	found  error
+	found  []error
 }
 
 func (f *fallbackCheck[S, E]) Microstep(m *fsm.Microstep[S, E]) {
-	if f.found != nil {
-		return
-	}
 	for _, outer := range m.Taken {
 		for _, inner := range m.Taken {
-			if f.inside(inner.From, outer.From) {
-				// Names needn't be unique, so the message, which
-				// AssertExhaustive folds by, says all that tells two
-				// pairs apart.
-				f.found = fmt.Errorf("%w: on %v, %s ran beside %s inside it",
-					ErrFallback, f.kind(m.Event), route(outer), route(inner))
-				return
+			if !f.inside(inner.From, outer.From) {
+				continue
+			}
+			// Names needn't be unique, so the message, which
+			// AssertExhaustive folds by, says all that tells two pairs
+			// apart.
+			err := fmt.Errorf("%w: on %v, %s ran beside %s inside it",
+				ErrFallback, f.kind(m.Event), route(outer), route(inner))
+			if !slices.ContainsFunc(f.found, func(e error) bool { return e.Error() == err.Error() }) {
+				f.found = append(f.found, err)
 			}
 		}
 	}

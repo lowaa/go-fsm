@@ -13,7 +13,7 @@ What each release changed. A **breaking** change says how to move to it. Before 
 - **`fsmtest.Exhaust` reports a fallback beside a region's own transition,** as a problem of the new kind `Fallback`, wrapping `fsmtest.ErrFallback`.
   - A transition on an ancestor of a parallel state, meant as "if nothing else handles it", is found by every region that doesn't handle the event. When one side is internal, nothing conflicts, and it runs beside the region's own transition in the same microstep.
   - The rollout example had one: Root refused an `Approve` that the Approval region accepted.
-  - It's reported before the failure of any later microstep in the same `Fire`. `AssertExhaustive` prints each pair of transitions once, by its first occurrence that no `Allow` accepts.
+  - Each distinct pair of transitions an event takes is a problem of its own, reported before the failure of any later microstep in the same `Fire`. `AssertExhaustive` prints each pair of transitions once, by its first occurrence that no `Allow` accepts.
   - It watches only a definition whose `Fallbacks()` isn't empty, so other explorations cost what they did.
   - It can't report a fallback that runs beside a region's `Ignore`, which is the intended pattern: the fallback answers while the other regions drop the event.
   - **Breaking for tests:** an exploration that passed may fail now. Declare the fallback only where it applies, or give each region that doesn't own the event an `Ignore`; or, where running both is meant, accept it with an `Allow` func over `errors.Is(p.Err, fsmtest.ErrFallback)`.
