@@ -60,9 +60,9 @@ const (
 	// proper ancestor of another's source, its Err wrapping ErrFallback. As
 	// each active leaf's search stops at its first candidate, the outer one
 	// was reached from another region's leaf: a fallback declared above a
-	// parallel state, running beside the region's own transition. Each pair
-	// of transitions is reported once, by the first event found to take
-	// them, even when a later microstep of its Fire failed.
+	// parallel state, running beside the region's own transition. It is
+	// reported even when a later microstep of its Fire failed, and for every
+	// event that takes the pair; AssertExhaustive prints each pair once.
 	Fallback
 )
 
@@ -250,7 +250,7 @@ type Exploration[State comparable, Event, Ctx, Effect any] struct {
 func Exhaust[State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.Cloner[Ctx], Effect any](
 	def *fsm.Definition[State, Kind, Event, Ctx, Effect], x *Exploration[State, Event, Ctx, Effect]) *Report[State, Event] {
 	ex := &explorer[State, Kind, Event, Ctx, Effect]{
-		def: def, x: x, seen: map[string]bool{}, broken: map[string]bool{}, fallbackPairs: map[string]bool{}, visited: map[State]bool{}, report: &Report[State, Event]{},
+		def: def, x: x, seen: map[string]bool{}, broken: map[string]bool{}, visited: map[State]bool{}, report: &Report[State, Event]{},
 		index: map[State]uint64{},
 	}
 	if x.NewCtx == nil && len(x.From) == 0 {
@@ -346,11 +346,20 @@ func AssertExhaustive[State, Kind comparable, Event fsm.HasKind[Kind], Ctx fsm.C
 	t.Helper()
 	ok := true
 	r := Exhaust(def, x)
+	// A trap in one region is found in every configuration of the others,
+	// so a pair is printed once, by its first occurrence that isn't allowed.
+	printed := map[string]bool{}
 	for _, p := range r.Problems {
 		if allowed(x.Allow, p) {
 			continue
 		}
 		ok = false
+		if p.Kind == Fallback {
+			if printed[p.Err.Error()] {
+				continue
+			}
+			printed[p.Err.Error()] = true
+		}
 		leaves := []State(nil)
 		if p.Snapshot != nil {
 			leaves = p.Snapshot.Leaves
@@ -429,13 +438,10 @@ type explorer[S, K comparable, E fsm.HasKind[K], C fsm.Cloner[C], F any] struct 
 	seen    map[string]bool
 	// broken holds the keys of configurations whose invariant failure was
 	// reported, so each is reported once.
-	broken map[string]bool
-	// fallbackPairs holds the Fallback problems reported, by their message,
-	// which names the pair of transitions, so each pair is reported once.
-	fallbackPairs map[string]bool
-	visited       map[S]bool
-	queue         []item[S, C]
-	report        *Report[S, E]
+	broken  map[string]bool
+	visited map[S]bool
+	queue   []item[S, C]
+	report  *Report[S, E]
 	// index numbers each state by its rank in text order. It is set before
 	// the exploration begins, and only read after, by the workers too.
 	index map[S]uint64
@@ -669,16 +675,13 @@ func (x *explorer[S, K, E, C, F]) merge(it item[S, C], w *explored[S, E, C, F]) 
 	}
 }
 
-// reportFallback reports the outcome's Fallback problem, if it has one and
-// its pair of transitions hasn't been reported: a trap in one region would
-// otherwise be reported for every configuration of the others. A step that
-// reached a configuration already seen counts, as the problem is in the
-// step, not where it lands.
+// reportFallback reports the outcome's Fallback problem, if it has one. A
+// step that reached a configuration already seen counts, as the problem is
+// in the step, not where it lands.
 func (x *explorer[S, K, E, C, F]) reportFallback(o outcome[S, C, F], src source[S, E]) {
-	if o.fallback == nil || x.fallbackPairs[o.fallback.Error()] {
+	if o.fallback == nil {
 		return
 	}
-	x.fallbackPairs[o.fallback.Error()] = true
 	at := src.from
 	if at == nil {
 		at = o.snap
@@ -694,7 +697,7 @@ func (x *explorer[S, K, E, C, F]) reportFallback(o outcome[S, C, F], src source[
 // which costs a machine without such kinds a third of its exploration for
 // nothing.
 func (x *explorer[S, K, E, C, F]) fallbacks() *fallbackCheck[S, E] {
-	fb := &fallbackCheck[S, E]{inside: x.def.Inside, opts: x.opts}
+	fb := &fallbackCheck[S, E]{inside: x.def.Inside, kind: func(ev E) any { return ev.Kind() }, opts: x.opts}
 	if len(x.def.Fallbacks()) > 0 {
 		fb.opts = &fsm.Options[S, E]{Observer: fsm.Observers(x.observer, fb)}
 	}
@@ -705,6 +708,7 @@ func (x *explorer[S, K, E, C, F]) fallbacks() *fallbackCheck[S, E] {
 // transition from a proper ancestor of another's source, keeping the first.
 type fallbackCheck[S comparable, E any] struct {
 	inside func(s, anc S) bool
+	kind   func(ev E) any
 	opts   *fsm.Options[S, E]
 	found  error
 }
@@ -716,8 +720,11 @@ func (f *fallbackCheck[S, E]) Microstep(m *fsm.Microstep[S, E]) {
 	for _, outer := range m.Taken {
 		for _, inner := range m.Taken {
 			if f.inside(inner.From, outer.From) {
-				f.found = fmt.Errorf("%w: %s, from %v, ran beside %s, from %v inside it",
-					ErrFallback, outer.Name, outer.From, inner.Name, inner.From)
+				// Names needn't be unique, so the message, which
+				// AssertExhaustive folds by, says all that tells two
+				// pairs apart.
+				f.found = fmt.Errorf("%w: on %v, %s ran beside %s inside it",
+					ErrFallback, f.kind(m.Event), route(outer), route(inner))
 				return
 			}
 		}
@@ -725,6 +732,15 @@ func (f *fallbackCheck[S, E]) Microstep(m *fsm.Microstep[S, E]) {
 }
 
 func (*fallbackCheck[S, E]) Dropped(*fsm.Drop[S, E]) {}
+
+// route names a transition taken, with where it went from and to.
+func route[S comparable](t fsm.Taken[S]) string {
+	var zero S
+	if t.To == zero {
+		return fmt.Sprintf("%s (from %v, internal)", t.Name, t.From)
+	}
+	return fmt.Sprintf("%s (from %v to %v)", t.Name, t.From, t.To)
+}
 
 // enqueue checks the invariant on an outcome, and the step that reached it
 // if it was fired, then queues its configuration, unless its key was seen.

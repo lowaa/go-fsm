@@ -3,6 +3,7 @@ package fsmtest
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -83,7 +84,7 @@ func fallbackProblems(r *Report[string, ev]) []Problem[string, ev] {
 func TestExhaustReportsAFallbackBesideARegionsTransition(t *testing.T) {
 	r := Exhaust(fallbackDef(t), &Exploration[string, ev, *tctx, string]{NewCtx: newCtx, Start: ev("start"), Events: fallbackEvents, Workers: 1})
 	got := fallbackProblems(r)
-	require.Len(t, got, 3, "go, again and twice in a1, once each though found in b1 and b2: %v", got)
+	require.Len(t, got, 6, "go, again and twice in a1, each with b1 and with b2: %v", got)
 
 	goP := got[0]
 	assert.Equal(t, ev("go"), goP.Event)
@@ -92,14 +93,20 @@ func TestExhaustReportsAFallbackBesideARegionsTransition(t *testing.T) {
 	assert.Equal(t, -1, goP.Seed)
 	assert.Equal(t, "fallback", goP.Kind.String())
 	require.ErrorIs(t, goP.Err, ErrFallback)
-	assert.ErrorContains(t, goP.Err, "refuse, from Root, ran beside on, from a1")
+	assert.ErrorContains(t, goP.Err, "on go, refuse (from Root, internal) ran beside on (from a1 to a2) inside it")
 
 	// Reached a configuration already seen: the problem is in the step.
 	assert.Equal(t, ev("again"), got[1].Event)
 	assert.Equal(t, []string{"a1", "b1"}, got[1].Reached.Leaves)
 
 	assert.Equal(t, ev("twice"), got[2].Event)
-	assert.ErrorContains(t, got[2].Err, "refuse twice, from Root, ran beside twice, from a1")
+	assert.ErrorContains(t, got[2].Err, "refuse twice (from Root, internal) ran beside twice (from a1, internal)")
+
+	// The same three, with b2: every occurrence is in the Report.
+	for i, p := range got[3:] {
+		assert.Equal(t, got[i].Err.Error(), p.Err.Error())
+		assert.Equal(t, []string{"a1", "b2"}, p.Snapshot.Leaves)
+	}
 }
 
 func TestExhaustReportsAFallbackInStartsChain(t *testing.T) {
@@ -132,7 +139,7 @@ func TestExhaustReportsAFallbackBeforeAFailure(t *testing.T) {
 	p := r.Problems[0]
 	assert.Equal(t, Fallback, p.Kind)
 	assert.Equal(t, ev("boom"), p.Event)
-	assert.ErrorContains(t, p.Err, "refuse boom, from Root, ran beside boom, from a1")
+	assert.ErrorContains(t, p.Err, "refuse boom (from Root, internal) ran beside boom (from a1, internal)")
 	assert.Equal(t, []string{"a1", "b1"}, p.Reached.Leaves, "where the failed Fire left it")
 	assert.Equal(t, Fired, r.Problems[1].Kind)
 	assert.ErrorIs(t, r.Problems[1].Err, fsm.ErrUnhandled)
@@ -165,4 +172,54 @@ func TestExhaustFallbackCheckKeepsTheObserver(t *testing.T) {
 	})
 	assert.Len(t, fallbackProblems(r), 1)
 	assert.Equal(t, 3, obs.microsteps, "Start's, and go's from a1 and from a2")
+}
+
+// AssertExhaustive prints a pair once, by its first occurrence it doesn't
+// allow: an Allow that accepts one occurrence doesn't hide another.
+func TestAssertExhaustiveFoldsAFallbackAfterAllow(t *testing.T) {
+	x := func(allow ...func(Problem[string, ev]) bool) *Exploration[string, ev, *tctx, string] {
+		return &Exploration[string, ev, *tctx, string]{
+			NewCtx: newCtx, Start: ev("start"), Events: []ev{"go", "flip"},
+			Allow: append(allow, IsUnhandled[string, ev]),
+		}
+	}
+	f := &fakeTB{}
+	assert.False(t, AssertExhaustive(f, fallbackDef(t), x()))
+	require.Len(t, f.errs, 1, "found with b1 and with b2, printed once: %s", f.all())
+	assert.Contains(t, f.errs[0], "in [a1 b1]")
+
+	withB1 := func(p Problem[string, ev]) bool {
+		return errors.Is(p.Err, ErrFallback) && slices.Contains(p.Snapshot.Leaves, "b1")
+	}
+	f = &fakeTB{}
+	assert.False(t, AssertExhaustive(f, fallbackDef(t), x(withB1)))
+	require.Len(t, f.errs, 1, f.all())
+	assert.Contains(t, f.errs[0], "in [a1 b2]", "the occurrence the Allow doesn't accept")
+}
+
+// Two pairs with the same names and sources, on different kinds, are two
+// pairs: names needn't be unique.
+func TestFallbackPairsAreToldApartByKind(t *testing.T) {
+	nop := []tact{{Name: "nop", Fn: func(context.Context, *tctx, ev, fsm.Out[string, ev, string]) {}}}
+	def, err := fsm.Define(&fsm.Spec[string, string, ev, *tctx, string]{
+		Root: "Root",
+		States: []fsm.StateSpec[string, ev, *tctx, string]{
+			{ID: "Root", Type: fsm.Composite, Initial: "P"},
+			{ID: "P", Parent: "Root", Type: fsm.Parallel},
+			{ID: "R1", Parent: "P", Type: fsm.Composite, Initial: "a1"}, {ID: "a1", Parent: "R1"},
+			{ID: "R2", Parent: "P", Type: fsm.Composite, Initial: "b1"}, {ID: "b1", Parent: "R2"},
+		},
+		Transitions: []fsm.TransitionSpec[string, string, ev, *tctx, string]{
+			{Name: "handle", From: "a1", On: "x", Type: fsm.Internal, Do: nop},
+			{Name: "handle", From: "a1", On: "y", Type: fsm.Internal, Do: nop},
+			{Name: "refuse", From: "Root", On: "x", Type: fsm.Internal, Do: nop},
+			{Name: "refuse", From: "Root", On: "y", Type: fsm.Internal, Do: nop},
+		},
+	})
+	require.NoError(t, err)
+	f := &fakeTB{}
+	assert.False(t, AssertExhaustive(f, def, &Exploration[string, ev, *tctx, string]{NewCtx: newCtx, Start: ev("start"), Events: []ev{"x", "y"}}))
+	require.Len(t, f.errs, 2, f.all())
+	assert.Contains(t, f.errs[0], "on x,")
+	assert.Contains(t, f.errs[1], "on y,")
 }
