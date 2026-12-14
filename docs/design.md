@@ -641,7 +641,7 @@ stateDiagram-v2
 
 ## Project setup
 
-- **Code:** the package `fsm`, plus `fsmtest` for test helpers, `fsmslog` for logging, `fsmactor` for running a machine as an actor (`docs/fsmactor.md`), and three worked examples in `examples/`: telephone, connsup and rollout. Go 1.27, generics throughout.
+- **Code:** the package `fsm`, plus `fsmtest` for test helpers, `fsmslog` for logging, `fsmactor` for running a machine as an actor (`docs/fsmactor.md`), and three worked examples in `examples/`: telephone, connsup and rollout. Go 1.25.9 or later, generics throughout.
 - **Quality tooling** (`CONTRIBUTING.md`): `test.sh` lints (any finding fails) and runs `go test -race`, fuzz seeds included; `quality.sh` ratchets coverage; `mutation.sh` ratchets mutation scores, weekly; `scan.sh` runs govulncheck and gitleaks. The tools are pinned in their own module, `tools/`, so the library takes no dependency on them.
 - **CI:** GitHub Actions run the same scripts, plus CodeQL, with actions pinned by SHA.
 - **Releases:** semver tags, each with its entry in `CHANGELOG.md`: what changed, and for a breaking change, how to move to it. slop-bot requires a tagged version, so it doesn't need a `replace`.

@@ -2,6 +2,11 @@
 
 What each release changed. A **breaking** change says how to move to it. Before 1.0, a minor release may break the API. The design behind each change is in `docs/design.md` (its Decisions) and `docs/fsmactor.md`.
 
+## Unreleased
+
+### Changed
+- **Needs Go 1.25.9 or later,** not 1.27.4. The library uses no language feature or standard library API newer than that, so a module on Go 1.25 can now depend on it. This repository builds with Go 1.27.5 (`toolchain go1.27.5`, which also fixes GO-2026-7038 in `encoding/json`); Go ignores a dependency's `toolchain` line, and `go vet`'s `stdversion` check keeps the code inside the 1.25 floor.
+
 ## v0.7.1
 
 ### Changed
