@@ -1,8 +1,7 @@
 module github.com/lowaa/go-fsm
 
-go 1.25.9
+go 1.27.5
 
-toolchain go1.27.5
 
 require github.com/stretchr/testify v1.12.1
 
