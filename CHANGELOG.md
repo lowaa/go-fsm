@@ -2,6 +2,11 @@
 
 What each release changed. A **breaking** change says how to move to it. Before 1.0, a minor release may break the API. The design behind each change is in `docs/design.md` (its Decisions) and `docs/fsmactor.md`.
 
+## Unreleased
+
+### Changed
+- **Breaking: needs Go 1.27.5 or later,** not 1.25.9. The `go` directive is now 1.27.5 (and the `toolchain` line is gone), so a module that depends on this one must be on Go 1.27.5 or newer, and its own `go` line is raised to match by `go get`. Go 1.25 no longer gets security fixes, and 1.27.5 also fixes GO-2026-7038 in `encoding/json`. Move to it by upgrading your toolchain.
+
 ## v0.7.2
 
 ### Changed

@@ -2,7 +2,7 @@
 // is a dependency of the library. Dependabot moves only this pin.
 module github.com/lowaa/go-fsm/tools
 
-go 1.27.4
+go 1.27.5
 
 tool github.com/lowaa/go-quality/cmd/ratchet
 
