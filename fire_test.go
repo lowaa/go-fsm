@@ -155,6 +155,24 @@ func TestLocalTransitionsDontExitTheirSource(t *testing.T) {
 	assert.Equal(t, []string{"exit:A1", "exit:A", "entry:A", "entry:A2"}, m.Context().Log, "reenter with To restarts its source")
 }
 
+// The root is state 0, the one index a "no target" check (-1) could be
+// confused with: a transition to it is still one to an ancestor, which exits
+// and re-enters it.
+func TestATransitionToTheRootReentersIt(t *testing.T) {
+	s := &tspec{Root: "Root", States: []tstate{
+		logged(comp("Root", "", "A")), logged(leaf("A", "Root")), logged(leaf("B", "Root")),
+	}, Transitions: []ttrans{
+		{From: "A", On: "go", To: "B"},
+		{From: "B", On: "reset", To: "Root"},
+	}}
+	m := start(t, s)
+	fire(t, m, "go")
+	clearLog(m)
+	fire(t, m, "reset")
+	assert.Equal(t, []string{"A"}, m.Configuration())
+	assert.Equal(t, []string{"exit:B", "exit:Root", "entry:Root", "entry:A"}, m.Context().Log)
+}
+
 func TestInternalTransitionsRunOnlyTheirActions(t *testing.T) {
 	s := &tspec{Root: "Root", States: []tstate{
 		comp("Root", "", "A"), logged(leaf("A", "Root")),

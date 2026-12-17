@@ -61,8 +61,10 @@ func TestDefineRejects(t *testing.T) {
 		"a cycle of parents": {func(s *tspec) { s.States = append(s.States, leaf("X", "Y"), comp("Y", "X", "X")) }, "cycle of parents"},
 		"no initial":         {func(s *tspec) { s.States[1].Initial = "" }, "has no Initial"},
 		"a foreign initial":  {func(s *tspec) { s.States[1].Initial = "B" }, "isn't its child"},
-		"an initial on leaf": {func(s *tspec) { s.States[4].Initial = "A" }, "only a composite takes"},
-		"a leaf with child":  {func(s *tspec) { s.States = append(s.States, leaf("C", "B")) }, "has children"},
+		// The root is state 0, so a "not found" check (-1) mustn't take it for one.
+		"the root as an initial": {func(s *tspec) { s.States[1].Initial = "Root" }, "initial Root isn't its child"},
+		"an initial on leaf":     {func(s *tspec) { s.States[4].Initial = "A" }, "only a composite takes"},
+		"a leaf with child":      {func(s *tspec) { s.States = append(s.States, leaf("C", "B")) }, "has children"},
 		"a choice with a child": {func(s *tspec) {
 			s.States = append(s.States, tstate{ID: "X", Parent: "Root", Type: Choice, Branches: []BranchSpec[string, ev, *tctx, string]{{To: "B"}}}, leaf("C", "X"))
 		}, "choice X has children"},
@@ -176,6 +178,13 @@ func TestDefineChoices(t *testing.T) {
 			s.States = append(s.States, tstate{ID: "Y", Parent: "Root", Type: Choice, Branches: []BranchSpec[string, ev, *tctx, string]{{When: g, To: "X"}, {To: "B"}}})
 			return s
 		}(), "cycle of choices"},
+		"a cycle nothing targets": {func() *tspec {
+			s := base()
+			s.States = append(s.States,
+				tstate{ID: "X", Parent: "Root", Type: Choice, Unused: true, Branches: []BranchSpec[string, ev, *tctx, string]{{When: g, To: "Y"}, {To: "A"}}},
+				tstate{ID: "Y", Parent: "Root", Type: Choice, Unused: true, Branches: []BranchSpec[string, ev, *tctx, string]{{When: g, To: "X"}, {To: "B"}}})
+			return s
+		}(), "cycle of choices"},
 		"entry actions on a choice": {func() *tspec {
 			s := choices(BranchSpec[string, ev, *tctx, string]{To: "A"})
 			s.States[len(s.States)-1].Entry = []tact{logAct("x")}
@@ -285,6 +294,7 @@ func TestDefineHistoryRules(t *testing.T) {
 			return s
 		}(), "isn't a direct child"},
 		"a deep default outside": {histories(DeepHistory, "B"), "isn't inside A"},
+		"the root as a default":  {histories(DeepHistory, "Root"), "Default Root isn't inside A"},
 		"a pseudo default":       {histories(DeepHistory, "AH"), "is a deep history"},
 		"from inside, not reenter": {func() *tspec {
 			s := histories(DeepHistory, "")
