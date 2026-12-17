@@ -158,7 +158,11 @@ func TestApproveIsDurable(t *testing.T) {
 	r.toBaking()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
+	// Held, the actor can't answer before Approve gives up: an answer
+	// already there would be returned instead of ErrAbandoned.
+	letGo := r.hold()
 	assert.ErrorIs(t, r.ctl.Approve(ctx, r.ctl.NewApproval(1, "alice")), fsmactor.ErrAbandoned)
+	letGo()
 	r.expect(KindApprove)
 	r.status(Status{Phase: PhaseBaking, Step: 1, Weight: 25, Health: Healthy, Approved: true})
 }
