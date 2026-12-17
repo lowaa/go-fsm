@@ -493,6 +493,24 @@ func events(rows []*Row) []string {
 	return out
 }
 
+// hold parks the actor inside an Inspect, so nothing queued behind it is
+// handled until the returned func lets it go.
+func (r *rig) hold() (letGo func()) {
+	r.t.Helper()
+	held, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	letGo = func() { once.Do(func() { close(release) }) }
+	r.t.Cleanup(letGo) // a failed check mustn't leave the actor held, or Close hangs
+	go func() {
+		_ = r.ctl.actor.Inspect(context.Background(), func(fsmView, *Context) {
+			close(held)
+			<-release
+		})
+	}()
+	recv(r.t, held, "the actor's hold")
+	return letGo
+}
+
 // close closes the controller, bounded so a broken scenario fails rather
 // than hangs.
 func (r *rig) close() {
