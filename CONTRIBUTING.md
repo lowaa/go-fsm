@@ -8,7 +8,7 @@
 ./scan.sh       # govulncheck and gitleaks, SARIF to security-reports/ (report-only)
 ```
 
-CI runs the same scripts. `./mutation.sh` is slow, and runs weekly in CI or by hand. The scripts need bash, GNU coreutils and Docker (shellcheck runs from its image).
+CI runs the same scripts. `./mutation.sh` is slow, and runs weekly in CI or by hand. `./health.sh` writes a report-only health report (hotspots, dead code, duplicates, weakly tested code) to `health-report/`, for audits. The scripts need bash, GNU coreutils, util-linux, procps and Docker (shellcheck runs from its image).
 
 The scripts, the linters and their rules are [go-quality](https://github.com/lowaa/go-quality)'s, at the version `tools/go.mod` pins. Its README covers what each check does, how to suppress a finding, and how the coverage and mutation ratchets work. Dependabot moves the pin.
 
