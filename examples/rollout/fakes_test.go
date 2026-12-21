@@ -12,11 +12,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/lowaa/go-fsm"
-	"github.com/lowaa/go-fsm/fsmactor"
+	"github.com/lowaa/go-statechart"
+	"github.com/lowaa/go-statechart/chartactor"
 )
 
-type fsmView = fsm.View[State]
+type chartView = statechart.View[State]
 
 // fakeClock is time that only moves when a test says so.
 type fakeClock struct {
@@ -293,7 +293,7 @@ func (a *fakeAudit) last() *Row {
 
 const testRetryAfter = 500 * time.Millisecond
 
-var testRetry = fsmactor.RetryPolicy{After: testRetryAfter, Factor: 2, Max: 2 * time.Second}
+var testRetry = chartactor.RetryPolicy{After: testRetryAfter, Factor: 2, Max: 2 * time.Second}
 
 // rig is a controller running against the fakes. The actor reports each
 // event it has handled on reports, and the test reads them, so it always
@@ -382,7 +382,7 @@ func (r *rig) expectIgnored(kind Kind) {
 
 func (r *rig) expectRefused(kind Kind) {
 	r.t.Helper()
-	assert.ErrorIs(r.t, r.expect(kind).Err, fsm.ErrCommit, "refused")
+	assert.ErrorIs(r.t, r.expect(kind).Err, statechart.ErrCommit, "refused")
 }
 
 // call reads the cluster's next call, and checks what it is.
@@ -502,7 +502,7 @@ func (r *rig) hold() (letGo func()) {
 	letGo = func() { once.Do(func() { close(release) }) }
 	r.t.Cleanup(letGo) // a failed check mustn't leave the actor held, or Close hangs
 	go func() {
-		_ = r.ctl.actor.Inspect(context.Background(), func(fsmView, *Context) {
+		_ = r.ctl.actor.Inspect(context.Background(), func(chartView, *Context) {
 			close(held)
 			<-release
 		})

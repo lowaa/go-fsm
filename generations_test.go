@@ -1,4 +1,4 @@
-package fsm_test
+package statechart_test
 
 import (
 	"encoding/json"
@@ -7,18 +7,18 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/lowaa/go-fsm"
-	"github.com/lowaa/go-fsm/fsmtest"
+	"github.com/lowaa/go-statechart"
+	"github.com/lowaa/go-statechart/charttest"
 )
 
 type genCtx struct {
-	Timers fsm.Generations[string]
+	Timers statechart.Generations[string]
 }
 
 func (c *genCtx) Clone() *genCtx { return &genCtx{Timers: c.Timers.Clone()} }
 
 func TestGenerationsZeroValueIsReady(t *testing.T) {
-	var g fsm.Generations[string]
+	var g statechart.Generations[string]
 	assert.False(t, g.Current("a", 0))
 	assert.False(t, g.Current("a", 1))
 	_, ok := g.Gen("a")
@@ -28,7 +28,7 @@ func TestGenerationsZeroValueIsReady(t *testing.T) {
 }
 
 func TestGenerationsArmAndCurrent(t *testing.T) {
-	var g fsm.Generations[string]
+	var g statechart.Generations[string]
 	a := g.Arm("a")
 	b := g.Arm("b")
 	assert.NotEqual(t, a, b, "numbers are shared across names")
@@ -41,7 +41,7 @@ func TestGenerationsArmAndCurrent(t *testing.T) {
 }
 
 func TestGenerationsAreStaleAfterRearmAndDisarm(t *testing.T) {
-	var g fsm.Generations[string]
+	var g statechart.Generations[string]
 	first := g.Arm("a")
 	second := g.Arm("a")
 	assert.Greater(t, second, first)
@@ -59,7 +59,7 @@ func TestGenerationsAreStaleAfterRearmAndDisarm(t *testing.T) {
 }
 
 func TestGenerationsCloneIsIndependent(t *testing.T) {
-	var g fsm.Generations[string]
+	var g statechart.Generations[string]
 	a := g.Arm("a")
 	c := g.Clone()
 	assert.True(t, c.Current("a", a))
@@ -73,7 +73,7 @@ func TestGenerationsCloneIsIndependent(t *testing.T) {
 	assert.Equal(t, 2, g.Arm("z"), "the original's counter is its own")
 	assert.Equal(t, 3, c.Arm("y"), "the clone carried the counter on")
 
-	var zero fsm.Generations[string]
+	var zero statechart.Generations[string]
 	z := zero.Clone()
 	assert.Equal(t, 1, z.Arm("a"))
 }
@@ -82,13 +82,15 @@ func TestGenerationsInAContextCloneDeeply(t *testing.T) {
 	c := &genCtx{}
 	c.Timers.Arm("a")
 	c.Timers.Arm("b")
-	fsmtest.AssertDeepClone(t, c)
+	charttest.AssertDeepClone(t, c)
 }
 
 // A context persisted and restored must keep generations stale across the
 // restart: a timer armed before it must not match one armed after.
 func TestGenerationsSurviveJSON(t *testing.T) {
-	type persisted struct{ Timers fsm.Generations[string] }
+	type persisted struct {
+		Timers statechart.Generations[string]
+	}
 	var before persisted
 	stale := before.Timers.Arm("dial")
 	current := before.Timers.Arm("ping")
@@ -106,13 +108,13 @@ func TestGenerationsSurviveJSON(t *testing.T) {
 }
 
 func TestGenerationsRejectImpossibleJSON(t *testing.T) {
-	var g fsm.Generations[string]
+	var g statechart.Generations[string]
 	assert.ErrorContains(t, json.Unmarshal([]byte(`{"last":1,"current":[{"name":"a","gen":5}]}`), &g), "past the last issued")
 	assert.Error(t, json.Unmarshal([]byte(`{"last":"x"}`), &g))
 }
 
 func TestGenerationsMarshalDeterministically(t *testing.T) {
-	var g fsm.Generations[string]
+	var g statechart.Generations[string]
 	for _, n := range []string{"a", "b", "c", "d"} {
 		g.Arm(n)
 	}
@@ -126,7 +128,7 @@ func TestGenerationsMarshalDeterministically(t *testing.T) {
 }
 
 func TestGenerationsEqual(t *testing.T) {
-	var a, b fsm.Generations[string]
+	var a, b statechart.Generations[string]
 	assert.True(t, a.Equal(b))
 	a.Arm("x")
 	assert.False(t, a.Equal(b))
@@ -142,7 +144,7 @@ func TestGenerationsEqual(t *testing.T) {
 }
 
 func TestGenerationsArmed(t *testing.T) {
-	var g fsm.Generations[string]
+	var g statechart.Generations[string]
 	assert.False(t, g.Armed("a"), "the zero value has nothing armed")
 	g.Arm("a")
 	assert.True(t, g.Armed("a"))

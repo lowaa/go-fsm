@@ -1,4 +1,4 @@
-// Package telephone is a classic POTS telephone line as a go-fsm statechart:
+// Package telephone is a classic POTS telephone line, built on go-statechart:
 // on hook, ringing, dial tone, dialling, ring-back, busy, talking, the "not
 // in service" recording and the off-hook warble.
 //
@@ -25,7 +25,7 @@ const DialTimeout = 15 * time.Second
 // reached.
 const MessageNotInService = "the number you have dialled is not in service"
 
-// State identifies a state. The zero value is reserved, as fsm.Define needs.
+// State identifies a state. The zero value is reserved, as statechart.Define needs.
 type State int
 
 // The states. Handset is every state in which the receiver is off its hook,
@@ -211,7 +211,7 @@ type Ctx struct {
 	Caller string
 }
 
-// Clone returns a deep copy, as fsm requires: actions change a clone.
+// Clone returns a deep copy, as statechart requires: actions change a clone.
 func (c *Ctx) Clone() *Ctx {
 	return &Ctx{Digits: slices.Clone(c.Digits), Caller: c.Caller}
 }

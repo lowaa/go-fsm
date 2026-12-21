@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lowaa/go-fsm/fsmtest"
+	"github.com/lowaa/go-statechart/charttest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -189,20 +189,20 @@ func populated() *Context {
 }
 
 func TestContextCloneIsDeep(t *testing.T) {
-	fsmtest.AssertDeepClone(t, populated())
+	charttest.AssertDeepClone(t, populated())
 }
 
 func TestEveryEventIsHandledInEveryConfiguration(t *testing.T) {
 	// Every kind is fired in both its current and its stale form, in every
 	// configuration reached. No problem is allowed: an event that a state
 	// has no use for is declared Ignore, so a missing handler can't hide in
-	// an allow list. (fsmtest.IsUnhandled would be the allow func.)
+	// an allow list. (charttest.IsUnhandled would be the allow func.)
 	//
 	// Outcomes and timeouts are current only when their attempt, sequence
 	// number or generation matches the context, so they're derived from it.
 	// The failure count decides between retrying and giving up, so it's part
 	// of the key; the attempt and generations only ever grow, so they aren't.
-	fsmtest.AssertExhaustive(t, NewDefinition(), &fsmtest.Exploration[State, Event, *Context, Effect]{
+	charttest.AssertExhaustive(t, NewDefinition(), &charttest.Exploration[State, Event, *Context, Effect]{
 		NewCtx:    func() *Context { return NewContext(testPolicy) },
 		Key:       func(c *Context) string { return strconv.Itoa(c.Failures) },
 		Start:     Start{},

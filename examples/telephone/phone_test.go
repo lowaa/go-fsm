@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lowaa/go-fsm"
+	"github.com/lowaa/go-statechart"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -262,7 +262,7 @@ func (unknownEvent) Kind() Kind { return Kind(99) }
 func TestHandleReportsAnUnhandledEvent(t *testing.T) {
 	p := newPhone(t)
 	effects, err := p.Handle(context.Background(), unknownEvent{})
-	require.ErrorIs(t, err, fsm.ErrUnhandled)
+	require.ErrorIs(t, err, statechart.ErrUnhandled)
 	assert.Empty(t, effects)
 	assert.Equal(t, Idle, p.State())
 }

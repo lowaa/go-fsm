@@ -1,6 +1,6 @@
 // Pins go-quality, and through it every linter and scanner, so none of them
 // is a dependency of the library. Dependabot moves only this pin.
-module github.com/lowaa/go-fsm/tools
+module github.com/lowaa/go-statechart/tools
 
 go 1.27.5
 

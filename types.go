@@ -1,8 +1,8 @@
-// Package fsm is a typed, deterministic statechart library: hierarchical and
+// Package statechart is a typed, deterministic statechart library: hierarchical and
 // parallel states, guards, entry, exit and transition actions, choices, deep
 // and shallow history, and a commit hook that saves each move before anything
 // outside the machine sees it. docs/design.md is the full specification.
-package fsm
+package statechart
 
 import (
 	"context"
@@ -317,16 +317,16 @@ type Options[State comparable, Event any] struct {
 const defaultMaxChain = 64
 
 var (
-	ErrUnhandled       = errors.New("fsm: unhandled event")
-	ErrAmbiguous       = errors.New("fsm: more than one guard passed")
-	ErrConflict        = errors.New("fsm: conflicting transitions")
-	ErrCommit          = errors.New("fsm: commit failed")
-	ErrLivelock        = errors.New("fsm: raised-event chain too long")
-	ErrReentrant       = errors.New("fsm: Fire or Start called from inside the machine")
-	ErrInvalidSnapshot = errors.New("fsm: invalid snapshot")
-	ErrNotStarted      = errors.New("fsm: Fire before Start")
-	ErrStarted         = errors.New("fsm: already started")
-	ErrInvalidSpec     = errors.New("fsm: invalid spec")
+	ErrUnhandled       = errors.New("statechart: unhandled event")
+	ErrAmbiguous       = errors.New("statechart: more than one guard passed")
+	ErrConflict        = errors.New("statechart: conflicting transitions")
+	ErrCommit          = errors.New("statechart: commit failed")
+	ErrLivelock        = errors.New("statechart: raised-event chain too long")
+	ErrReentrant       = errors.New("statechart: Fire or Start called from inside the machine")
+	ErrInvalidSnapshot = errors.New("statechart: invalid snapshot")
+	ErrNotStarted      = errors.New("statechart: Fire before Start")
+	ErrStarted         = errors.New("statechart: already started")
+	ErrInvalidSpec     = errors.New("statechart: invalid spec")
 )
 
 func (s *Snapshot[S]) clone() *Snapshot[S] {

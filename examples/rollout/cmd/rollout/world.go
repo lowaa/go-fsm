@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/lowaa/go-fsm/examples/rollout"
+	"github.com/lowaa/go-statechart/examples/rollout"
 )
 
 // clock is simulated time, which moves only when the replay moves it, one

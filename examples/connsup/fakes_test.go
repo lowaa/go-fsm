@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/lowaa/go-fsm"
+	"github.com/lowaa/go-statechart"
 )
 
 var errBoom = errors.New("boom")
@@ -399,7 +399,7 @@ func (r *rig) inspect(fn func(c *Context)) {
 	r.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), failAfter)
 	defer cancel()
-	require.NoError(r.t, r.sup.actor.Inspect(ctx, func(_ fsm.View[State], c *Context) { fn(c) }))
+	require.NoError(r.t, r.sup.actor.Inspect(ctx, func(_ statechart.View[State], c *Context) { fn(c) }))
 }
 
 var allTimers = []TimerName{TimerConnect, TimerBackoff, TimerHeartbeat, TimerPingTimeout}

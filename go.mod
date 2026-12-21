@@ -1,4 +1,4 @@
-module github.com/lowaa/go-fsm
+module github.com/lowaa/go-statechart
 
 go 1.27.5
 

@@ -1,4 +1,4 @@
-package fsm
+package statechart
 
 import (
 	"cmp"
@@ -92,12 +92,12 @@ func (g Generations[N]) MarshalJSON() ([]byte, error) {
 func (g *Generations[N]) UnmarshalJSON(data []byte) error {
 	var in genJSON[N]
 	if err := json.Unmarshal(data, &in); err != nil {
-		return fmt.Errorf("fsm: generations: %w", err)
+		return fmt.Errorf("statechart: generations: %w", err)
 	}
 	*g = Generations[N]{last: in.Last}
 	for _, c := range in.Current {
 		if c.Gen > in.Last {
-			return fmt.Errorf("fsm: generations: %v has generation %d, past the last issued, %d", c.Name, c.Gen, in.Last)
+			return fmt.Errorf("statechart: generations: %v has generation %d, past the last issued, %d", c.Name, c.Gen, in.Last)
 		}
 		if g.cur == nil {
 			g.cur = map[N]int{}

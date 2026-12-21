@@ -3,16 +3,16 @@ package rollout
 import (
 	"context"
 
-	"github.com/lowaa/go-fsm/fsmactor"
+	"github.com/lowaa/go-statechart/chartactor"
 )
 
 type (
-	work    = fsmactor.Work[State, Event, *Context]
-	step    = fsmactor.Step[State, Event, *Context]
-	handled = fsmactor.Handled[State, Event, *Context]
+	work    = chartactor.Work[State, Event, *Context]
+	step    = chartactor.Step[State, Event, *Context]
+	handled = chartactor.Handled[State, Event, *Context]
 )
 
-// runner does what the machine asks for, as the actor's fsmactor.Runner.
+// runner does what the machine asks for, as the actor's chartactor.Runner.
 // The cluster and the metrics can fail and take time, so their calls run as
 // the actor's tracked work and report back as events: the only way the
 // outside reaches the machine.
@@ -27,12 +27,12 @@ type runner struct {
 	// timers are the timers running, by name, and started the work begun
 	// for the event in hand. Only Run and the controller's AfterEvent touch
 	// them, on the actor's goroutine, so they need no lock.
-	timers  map[TimerName]*fsmactor.Pending
+	timers  map[TimerName]*chartactor.Pending
 	started int
 }
 
 func newRunner(cfg *Config) *runner {
-	return &runner{cluster: cfg.Cluster, metrics: cfg.Metrics, timers: map[TimerName]*fsmactor.Pending{}}
+	return &runner{cluster: cfg.Cluster, metrics: cfg.Metrics, timers: map[TimerName]*chartactor.Pending{}}
 }
 
 // Run starts one effect, on the actor's goroutine, and returns without

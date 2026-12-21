@@ -1,4 +1,4 @@
-package fsm
+package statechart
 
 // reach finds the states that can become active: from the initial entry,
 // then through every transition of a state that can, its targets entered as

@@ -14,7 +14,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/lowaa/go-fsm/examples/telephone"
+	"github.com/lowaa/go-statechart/examples/telephone"
 )
 
 func main() {

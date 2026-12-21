@@ -6,12 +6,12 @@ import (
 	"slices"
 	"time"
 
-	"github.com/lowaa/go-fsm"
-	"github.com/lowaa/go-fsm/fsmactor"
+	"github.com/lowaa/go-statechart"
+	"github.com/lowaa/go-statechart/chartactor"
 )
 
 // State identifies a state of the machine. The zero value is unused:
-// go-fsm reads a zero ID as "none".
+// go-statechart reads a zero ID as "none".
 type State int
 
 // The states. Rollout holds the work of one rollout, and Progressing its three
@@ -144,14 +144,14 @@ type Abort struct{ Reason string }
 type Recover struct{}
 
 // Promote ends the current step's bake now, as if its timer had gone off.
-type Promote struct{ Call fsmactor.CallID }
+type Promote struct{ Call chartactor.CallID }
 
 // Approve approves Step, so it may promote. By is who approved it, and At
 // the step that was current when they did. An approval counts only for the
 // step current when it was made: so one refused as too early stays refused,
 // however late it is replayed.
 type Approve struct {
-	Call fsmactor.CallID
+	Call chartactor.CallID
 	Step int
 	At   int
 	By   string
@@ -294,19 +294,19 @@ type StopTimer struct{ Name TimerName }
 // Reply answers a call: the actor routes it to its caller, and the runner
 // never sees it.
 type Reply struct {
-	Call  fsmactor.CallID
+	Call  chartactor.CallID
 	Value any
 	Err   error
 }
 
 // Defer holds a call's answer back for a Reply from a later microstep.
-type Defer struct{ Call fsmactor.CallID }
+type Defer struct{ Call chartactor.CallID }
 
-// Reply implements fsmactor.Replier.
-func (r Reply) Reply() (fsmactor.CallID, any, error) { return r.Call, r.Value, r.Err }
+// Reply implements chartactor.Replier.
+func (r Reply) Reply() (chartactor.CallID, any, error) { return r.Call, r.Value, r.Err }
 
-// Defer implements fsmactor.Deferrer.
-func (d Defer) Defer() fsmactor.CallID { return d.Call }
+// Defer implements chartactor.Deferrer.
+func (d Defer) Defer() chartactor.CallID { return d.Call }
 
 func (CreateCanary) effect() {}
 func (SetWeight) effect()    {}
@@ -413,9 +413,9 @@ type Context struct {
 	// for, and only once.
 	Sample, Judged int
 	// Promoting is the Promote waiting for its step's weight to be set.
-	Promoting fsmactor.CallID
+	Promoting chartactor.CallID
 	// Timers says which generation of each timer is armed.
-	Timers fsm.Generations[TimerName]
+	Timers statechart.Generations[TimerName]
 }
 
 // NewContext is the context of a rollout that hasn't started.
@@ -501,7 +501,7 @@ var phaseOf = map[State]Phase{
 
 // statusOf reads the status from the configuration and the context, so the
 // machine emits nothing for it.
-func statusOf(v fsm.View[State], c *Context) Status {
+func statusOf(v statechart.View[State], c *Context) Status {
 	st := Status{Step: c.Step, Weight: c.Weight}
 	for leaf, phase := range phaseOf {
 		if v.Is(leaf) {

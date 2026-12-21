@@ -1,4 +1,4 @@
-package fsm
+package statechart
 
 import (
 	"context"
@@ -123,7 +123,7 @@ func (m *Machine[S, K, E, C, F]) Configuration() []S { return m.def.leaves(m.act
 // machine, the context is the one handed to the action or the hook.
 func (m *Machine[S, K, E, C, F]) Context() C {
 	if m.inFire {
-		panic("fsm: Context called during Fire or Start; use the context the action or hook was given")
+		panic("statechart: Context called during Fire or Start; use the context the action or hook was given")
 	}
 	return m.ctx
 }

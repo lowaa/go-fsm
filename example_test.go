@@ -1,10 +1,10 @@
-package fsm_test
+package statechart_test
 
 import (
 	"context"
 	"fmt"
 
-	"github.com/lowaa/go-fsm"
+	"github.com/lowaa/go-statechart"
 )
 
 // A turnstile: a coin unlocks it, and a push lets one person through and
@@ -48,10 +48,10 @@ func (c *counts) Clone() *counts { d := *c; return &d }
 type effect string
 
 type (
-	stateSpec  = fsm.StateSpec[state, event, *counts, effect]
-	transition = fsm.TransitionSpec[state, kind, event, *counts, effect]
-	action     = fsm.Action[state, event, *counts, effect]
-	out        = fsm.Out[state, event, effect]
+	stateSpec  = statechart.StateSpec[state, event, *counts, effect]
+	transition = statechart.TransitionSpec[state, kind, event, *counts, effect]
+	action     = statechart.Action[state, event, *counts, effect]
+	out        = statechart.Out[state, event, effect]
 )
 
 var (
@@ -62,17 +62,17 @@ var (
 )
 
 func Example() {
-	def, err := fsm.Define(&fsm.Spec[state, kind, event, *counts, effect]{
+	def, err := statechart.Define(&statechart.Spec[state, kind, event, *counts, effect]{
 		Root: turnstile,
 		States: []stateSpec{
-			{ID: turnstile, Type: fsm.Composite, Initial: locked},
+			{ID: turnstile, Type: statechart.Composite, Initial: locked},
 			{ID: locked, Parent: turnstile, Entry: []action{lockArm}},
 			{ID: unlocked, Parent: turnstile, Entry: []action{unlockArm}},
 		},
 		Transitions: []transition{
 			{From: locked, On: coinKind, To: unlocked, Do: []action{takeCoin}},
-			{From: locked, On: pushKind, Type: fsm.Ignore},                             // it doesn't turn
-			{From: unlocked, On: coinKind, Type: fsm.Internal, Do: []action{takeCoin}}, // a tip
+			{From: locked, On: pushKind, Type: statechart.Ignore},                             // it doesn't turn
+			{From: unlocked, On: coinKind, Type: statechart.Internal, Do: []action{takeCoin}}, // a tip
 			{From: unlocked, On: pushKind, To: locked, Do: []action{letOneIn}},
 		},
 	})
@@ -82,7 +82,7 @@ func Example() {
 
 	ctx := context.Background()
 	m := def.New(&counts{}, nil)
-	m.OnCommit(func(_ context.Context, c *fsm.Commit[state, event, *counts]) error {
+	m.OnCommit(func(_ context.Context, c *statechart.Commit[state, event, *counts]) error {
 		// Save c.To and c.After here: the move takes effect only if this
 		// returns nil.
 		return nil

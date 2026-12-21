@@ -1,9 +1,9 @@
-// Package connsup is an example of go-fsm: a supervisor that keeps a network
+// Package connsup is an example of go-statechart: a supervisor that keeps a network
 // connection up. The machine decides, and an actor goroutine does: dialling,
 // pinging and timers are effects the machine asks for, and each outcome comes
 // back to it as an event.
 //
-// The actor is fsmactor's: it runs the machine on one goroutine, tracks the
+// The actor is chartactor's: it runs the machine on one goroutine, tracks the
 // work, and closes it all down. Everything outside the process is injected
 // (Dialer, Clock, Store), so tests replace it and never wait for real time.
 package connsup
@@ -12,7 +12,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/lowaa/go-fsm/fsmactor"
+	"github.com/lowaa/go-statechart/chartactor"
 )
 
 // Conn is a live connection. Close must not block for long: Close of the
@@ -40,8 +40,8 @@ type Dialer interface {
 // Clock is the supervisor's only source of time, which the actor's timers
 // and its retries use. Timer is what it returns.
 type (
-	Clock = fsmactor.Clock
-	Timer = fsmactor.Timer
+	Clock = chartactor.Clock
+	Timer = chartactor.Timer
 )
 
 // Store persists the supervisor's status.

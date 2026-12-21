@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"github.com/lowaa/go-fsm/examples/telephone"
+	"github.com/lowaa/go-statechart/examples/telephone"
 )
 
 var toneWords = map[telephone.ToneKind]string{

@@ -1,4 +1,4 @@
-package fsm
+package statechart
 
 // entry collects the states a microstep enters, as SCXML's
 // addDescendantStatesToEnter and addAncestorStatesToEnter do. History states

@@ -8,8 +8,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/lowaa/go-fsm"
-	"github.com/lowaa/go-fsm/fsmactor"
+	"github.com/lowaa/go-statechart"
+	"github.com/lowaa/go-statechart/chartactor"
 )
 
 // Config is what a Controller needs. Plan, Cluster, Metrics and Audit are
@@ -25,7 +25,7 @@ type Config struct {
 	Clock Clock
 	// Retry is how a move the audit store refused is retried: by default
 	// after a second, doubling while the store stays down, up to 30 seconds.
-	Retry *fsmactor.RetryPolicy
+	Retry *chartactor.RetryPolicy
 	// From, if set, is the audit row to restart from, such as the store's
 	// last. The controller then carries on where that row left the rollout,
 	// and Plan and Policy come from the row.
@@ -36,8 +36,8 @@ type Config struct {
 	// so one that was refused, or has gone through, changes nothing.
 	Approvals []StoredApproval
 	// Observer, if set, is told of every microstep beside the controller's
-	// own observer, such as an fsmslog.Observer.
-	Observer fsm.Observer[State, Event]
+	// own observer, such as a chartslog.Observer.
+	Observer statechart.Observer[State, Event]
 	Logger   *slog.Logger
 	// Processed, if set, is called by the actor after each event, once its
 	// effects have been started. Tests use it to know where the actor is.
@@ -53,12 +53,12 @@ type StoredApproval struct {
 }
 
 // DefaultRetry is the Retry a Config without one gets.
-var DefaultRetry = fsmactor.RetryPolicy{After: time.Second, Factor: 2, Max: 30 * time.Second}
+var DefaultRetry = chartactor.RetryPolicy{After: time.Second, Factor: 2, Max: 30 * time.Second}
 
 // Report is one event the actor handled. Start is set, and Event nil, for
 // the machine's own start, or for a restored machine, the actor finding it
 // started: it comes first, before any event. Err is nil, or the audit
-// store's refusal (fsm.ErrCommit) that made the actor hold the event for a
+// store's refusal (statechart.ErrCommit) that made the actor hold the event for a
 // retry. Ignored is true when the machine dropped the event on purpose, as it
 // does a stale outcome, and moved nowhere. Work is how many pieces of work
 // the event started, each of which reports back with an event of its own
@@ -104,9 +104,9 @@ func (p Policy) withDefaults() Policy {
 	return d
 }
 
-type actor = fsmactor.Actor[State, Kind, Event, *Context, Effect]
+type actor = chartactor.Actor[State, Kind, Event, *Context, Effect]
 
-// Controller runs one rollout. The machine decides, and an fsmactor runs it:
+// Controller runs one rollout. The machine decides, and a chartactor runs it:
 // one goroutine, the only one that touches the machine, takes the events from
 // a mailbox and hands the effects to the runner.
 type Controller struct {
@@ -147,7 +147,7 @@ func New(cfg *Config) (*Controller, error) {
 	if c.From != nil {
 		ctl.status = statusOf(m, m.Context())
 	}
-	ctl.actor = fsmactor.New(&fsmactor.Config[State, Kind, Event, *Context, Effect]{
+	ctl.actor = chartactor.New(&chartactor.Config[State, Kind, Event, *Context, Effect]{
 		Machine: m, Runner: ctl.runner, Clock: c.Clock, Retry: c.Retry,
 		OnError: ctl.onError, AfterEvent: ctl.afterEvent,
 	})
@@ -164,7 +164,7 @@ func New(cfg *Config) (*Controller, error) {
 }
 
 func (ctl *Controller) machine() (*Machine, error) {
-	opts := &fsm.Options[State, Event]{Observer: fsm.Observers((*observer)(ctl), ctl.cfg.Observer)}
+	opts := &statechart.Options[State, Event]{Observer: statechart.Observers((*observer)(ctl), ctl.cfg.Observer)}
 	def := NewDefinition()
 	if ctl.cfg.From != nil {
 		return restore(def, ctl.cfg.From, opts)
@@ -202,7 +202,7 @@ func (ctl *Controller) post(ev Event) error { return ctl.actor.Post(context.Back
 // began the Promote, it is withdrawn; after, the promotion goes ahead, and
 // only the answer is lost.
 func (ctl *Controller) Promote(ctx context.Context) (int, error) {
-	return fsmactor.CallAs[int](ctx, ctl.actor, func(id fsmactor.CallID) Event { return Promote{Call: id} })
+	return chartactor.CallAs[int](ctx, ctl.actor, func(id chartactor.CallID) Event { return Promote{Call: id} })
 }
 
 // NewApproval makes an approval of step, by by, made now: at the step the
@@ -222,9 +222,9 @@ func (ctl *Controller) NewApproval(step int, by string) StoredApproval {
 // current one, or made while another was, is ErrNotCurrent, then and on
 // every replay.
 func (ctl *Controller) Approve(ctx context.Context, a StoredApproval) error {
-	_, err := ctl.actor.Call(ctx, func(id fsmactor.CallID) Event {
+	_, err := ctl.actor.Call(ctx, func(id chartactor.CallID) Event {
 		return Approve{Call: id, Step: a.Step, At: a.At, By: a.By}
-	}, fsmactor.Durable())
+	}, chartactor.Durable())
 	return err
 }
 
@@ -251,7 +251,7 @@ func (ctl *Controller) Run(ctx context.Context) error {
 // Close stops the controller, and waits for the work it started until ctx is
 // done. A rollback already under way is owed, so it carries on, under a
 // context that ends with ctx: a cluster that never answers can't hold Close
-// for longer. Its error is fsmactor's ErrCloseTimeout when ctx ran out.
+// for longer. Its error is chartactor's ErrCloseTimeout when ctx ran out.
 func (ctl *Controller) Close(ctx context.Context) error {
 	return ctl.actor.Close(ctx)
 }
@@ -292,9 +292,9 @@ func (ctl *Controller) afterEvent(_ context.Context, h *handled) {
 // observer records, for Processed, whether the machine ignored the event.
 type observer Controller
 
-func (o *observer) Microstep(*fsm.Microstep[State, Event]) { o.moved = true }
+func (o *observer) Microstep(*statechart.Microstep[State, Event]) { o.moved = true }
 
-func (o *observer) Dropped(d *fsm.Drop[State, Event]) {
+func (o *observer) Dropped(d *statechart.Drop[State, Event]) {
 	if !d.Unhandled {
 		o.dropped = true
 	}

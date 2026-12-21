@@ -1,7 +1,7 @@
 # The packages mutation.sh mutates by default, one package directory a line,
-# relative to the module root (./fsm). Not a pattern: ./fsm/... isn't one.
+# relative to the module root (./chartactor). Not a pattern: ./chartactor/... isn't one.
 # Add a package here with its first tests, then run
 # `./mutation.sh --rebaseline --packages=<it>` to start its ratchet.
 .
-./fsmactor
-./fsmtest
+./chartactor
+./charttest

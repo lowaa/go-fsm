@@ -1,12 +1,12 @@
-# go-fsm design
+# go-statechart design
 
-**Status:** agreed and implemented, 2026-11-29. Every question is answered (see Decisions). The engine is package `fsm` at the module root; `examples/` has three worked examples.
-**Module:** `github.com/lowaa/go-fsm`
-**First user:** slop-bot's agents, after WP3 of the slop-bot tech-debt plan. Its inventory (`~/workspace/docs/go-fsm-agent-inventory.md`) supplies the requirements this design is checked against.
+**Status:** agreed and implemented, 2026-11-29. Every question is answered (see Decisions). The engine is package `statechart` at the module root; `examples/` has three worked examples.
+**Module:** `github.com/lowaa/go-statechart`
+**First user:** slop-bot's agents, after WP3 of the slop-bot tech-debt plan. Its inventory of the agent's states supplies the requirements this design is checked against.
 
 ## Goals
 
-go-fsm is a statechart library for Go: typed, deterministic, and easy to test. A machine's whole behaviour is in one definition, which can be read, validated and drawn.
+go-statechart is a statechart library for Go: typed, deterministic, and easy to test. A machine's whole behaviour is in one definition, which can be read, validated and drawn.
 
 It must support:
 
@@ -29,7 +29,7 @@ These are left out to keep v1 small. Where the design leaves room for one, that'
 - **SCXML compliance, or loading machines from XML or JSON.** Machines are Go code.
 - **Timers and delayed events.** The caller owns time and fires its own events. An action that wants a timer emits an effect asking for one, and the owner fires the event when it's due.
 - **Goroutines, locking or async actions.** A machine is driven by one goroutine, its owner's.
-- **Storing state.** The commit hook is the caller's code; go-fsm stores nothing.
+- **Storing state.** The commit hook is the caller's code; go-statechart stores nothing.
 - **Generated code.**
 - **Durable effects.** Every effect of a microstep, static or dynamic, is known when the commit runs. A later version could therefore give the commit hook the effects, to store with the state change (an outbox), and they'd still run after a crash. That would give at-least-once delivery, so those effects would have to be idempotent. The design leaves room for this: the hook gets a `Commit` struct, which can gain the effects without a signature change.
 
@@ -79,33 +79,33 @@ type Spec[State, Kind comparable, Event HasKind[Kind], Ctx, Effect any] struct {
 // TransitionSpec: Name, From, On, When, Else, Type, To, Do, Emit.
 // BranchSpec: Name, When, To, Do, Emit.
 
-def, err := fsm.Define(&spec{
+def, err := statechart.Define(&spec{
     Root: Agent,
     States: []state{
-        {ID: Agent, Type: fsm.Parallel},                              // its children are regions
-        {ID: Activity, Parent: Agent, Type: fsm.Composite, Initial: Running},
-        {ID: Running, Parent: Activity, Type: fsm.Composite, Initial: Busy},
-        {ID: Busy, Parent: Running, Type: fsm.Composite, Initial: Working},
+        {ID: Agent, Type: statechart.Parallel},                              // its children are regions
+        {ID: Activity, Parent: Agent, Type: statechart.Composite, Initial: Running},
+        {ID: Running, Parent: Activity, Type: statechart.Composite, Initial: Busy},
+        {ID: Busy, Parent: Running, Type: statechart.Composite, Initial: Working},
         {ID: Working, Parent: Busy,
             Entry: []action{markTurnStart}, Exit: []action{recordTurnTime}},
-        {ID: AfterAttach, Parent: Running, Type: fsm.Choice, Branches: []branch{
+        {ID: AfterAttach, Parent: Running, Type: statechart.Choice, Branches: []branch{
             {When: hasOpenAsk, To: WaitingUser},                      // tried in order: the first that passes wins
             {When: isWorkingTicket, To: Working},
             {To: Idle},                                               // the last branch has no guard: a choice is total
         }},
-        {ID: RunningH, Parent: Running, Type: fsm.DeepHistory, Default: Idle}, // Default: used when Running has no record yet
-        {ID: BetweenH, Parent: Between, Type: fsm.ShallowHistory},    // no Default: Between's initial child
+        {ID: RunningH, Parent: Running, Type: statechart.DeepHistory, Default: Idle}, // Default: used when Running has no record yet
+        {ID: BetweenH, Parent: Between, Type: statechart.ShallowHistory},    // no Default: Between's initial child
         {ID: Held, Parent: Activity},                                 // a sibling of Running, so moving here exits Running
         {ID: Paused, Parent: Running, Unused: true},                     // still being written: exempt from the reachability check
         // ...
     },
     Transitions: []transition{
         {From: Idle, On: KindTell, To: Working, Do: []action{deliver}},      // external
-        {From: Working, On: KindTell, Type: fsm.Internal, Do: []action{steer}}, // internal self
-        {From: Stalled, On: KindNudge, Type: fsm.Reenter, Do: []action{countNudge}}, // external self
+        {From: Working, On: KindTell, Type: statechart.Internal, Do: []action{steer}}, // internal self
+        {From: Stalled, On: KindNudge, Type: statechart.Reenter, Do: []action{countNudge}}, // external self
         {From: Between, On: KindAttach, When: hasConversation, To: Attached},
         {From: Running, On: KindCrashed, To: Crashed},                   // bubbles from every Running descendant
-        {From: Exited, On: KindTell, Type: fsm.Ignore},               // handled: no transition, no error
+        {From: Exited, On: KindTell, Type: statechart.Ignore},               // handled: no transition, no error
         {From: Working, On: KindAttach, To: Stopping,
             Emit: []Effect{StopConversation{Force: false}}},          // a static effect, for the owner to run
         {From: Stopping, On: KindStopped, To: Attached},              // the owner reports the outcome as an event
@@ -132,7 +132,7 @@ m.Can(ev)                                // whether ev would be handled, guards 
 
 type Options[State comparable, Event any] struct {
     MaxChain int                         // raised events per Fire; default 64
-    Observer Observer[State, Event]      // told of each microstep, and of ignored and unhandled events; fsm.Observers tees several
+    Observer Observer[State, Event]      // told of each microstep, and of ignored and unhandled events; statechart.Observers tees several
 }
 
 // A View is a read-only look at the configuration, for guards and actions
@@ -196,7 +196,7 @@ type Note[State comparable] struct {
 }
 
 // An Observer is told of each microstep that committed, and of each event
-// that was ignored or unhandled. fsm.Observers(a, b) tells several.
+// that was ignored or unhandled. statechart.Observers(a, b) tells several.
 type Observer[State comparable, Event any] interface {
     Microstep(m *Microstep[State, Event])
     Dropped(d *Drop[State, Event])
@@ -216,7 +216,7 @@ type Taken[State comparable] struct {
 }
 
 def.Mermaid()                            // a state diagram of the definition, ignores left out
-def.Mermaid(fsm.ShowIgnores())           // with them
+def.Mermaid(statechart.ShowIgnores())           // with them
 def.Describe()                           // a text listing of every state and transition
 ```
 
@@ -224,14 +224,14 @@ At the call site, aliases keep the type parameters out of view. Guards and actio
 
 ```go
 type (
-    spec       = fsm.Spec[AgentState, EventKind, AgentEvent, *agentContext, AgentEffect]
-    state      = fsm.StateSpec[AgentState, AgentEvent, *agentContext, AgentEffect]
-    transition = fsm.TransitionSpec[AgentState, EventKind, AgentEvent, *agentContext, AgentEffect]
-    branch     = fsm.BranchSpec[AgentState, AgentEvent, *agentContext, AgentEffect]
-    guard      = fsm.Guard[AgentState, AgentEvent, *agentContext]
-    action     = fsm.Action[AgentState, AgentEvent, *agentContext, AgentEffect]
-    machine    = fsm.Machine[AgentState, EventKind, AgentEvent, *agentContext, AgentEffect]
-    view       = fsm.View[AgentState]
+    spec       = statechart.Spec[AgentState, EventKind, AgentEvent, *agentContext, AgentEffect]
+    state      = statechart.StateSpec[AgentState, AgentEvent, *agentContext, AgentEffect]
+    transition = statechart.TransitionSpec[AgentState, EventKind, AgentEvent, *agentContext, AgentEffect]
+    branch     = statechart.BranchSpec[AgentState, AgentEvent, *agentContext, AgentEffect]
+    guard      = statechart.Guard[AgentState, AgentEvent, *agentContext]
+    action     = statechart.Action[AgentState, AgentEvent, *agentContext, AgentEffect]
+    machine    = statechart.Machine[AgentState, EventKind, AgentEvent, *agentContext, AgentEffect]
+    view       = statechart.View[AgentState]
 )
 
 var hasOpenAsk = guard{Name: "has an open ask", Fn: func(c *agentContext, _ AgentEvent, _ view) bool {
@@ -248,7 +248,7 @@ var hasOpenAsk = guard{Name: "has an open ask", Fn: func(c *agentContext, _ Agen
 - the commit sees `From` as an empty snapshot
 - their effects and raised events come back in the result, as from `Fire`
 
-`ev` is only for the entry actions: it's never matched against transitions, and the engine never calls its `Kind`. It may be the zero `Event`, a nil interface included, when the entry actions don't need one, so no kind has to be kept for it. The entry actions are still given it, so an action that reads the event must expect the zero one at Start; a kind kept for it, such as `KindStart`, reads best in logs. `fsmslog` logs a nil one, interface or pointer, as `none`. If the initial commit fails, nothing has started: `Start` returns `ErrCommit`, and may be called again. Once that commit succeeds, the machine has started, even if a raised event then fails, which comes back in `res.Unprocessed` as from `Fire`. `Fire` before `Start` returns `ErrNotStarted`, and `Start` on a started machine returns `ErrStarted`. After `Start`'s own errors (`ErrCommit` on the initial commit, `ErrStarted`, `ErrReentrant`), `res.Unprocessed` is empty, as `ev` isn't an event to fire. `Restore` returns a machine that has already started.
+`ev` is only for the entry actions: it's never matched against transitions, and the engine never calls its `Kind`. It may be the zero `Event`, a nil interface included, when the entry actions don't need one, so no kind has to be kept for it. The entry actions are still given it, so an action that reads the event must expect the zero one at Start; a kind kept for it, such as `KindStart`, reads best in logs. `chartslog` logs a nil one, interface or pointer, as `none`. If the initial commit fails, nothing has started: `Start` returns `ErrCommit`, and may be called again. Once that commit succeeds, the machine has started, even if a raised event then fails, which comes back in `res.Unprocessed` as from `Fire`. `Fire` before `Start` returns `ErrNotStarted`, and `Start` on a started machine returns `ErrStarted`. After `Start`'s own errors (`ErrCommit` on the initial commit, `ErrStarted`, `ErrReentrant`), `res.Unprocessed` is empty, as `ev` isn't an event to fire. `Restore` returns a machine that has already started.
 
 ## Semantics
 
@@ -264,7 +264,7 @@ For an event `ev` in configuration `cfg`:
    - **An `Ignore` that passes is the leaf's candidate.** It handles the event for that leaf, so the search stops there: nothing above it sees the event from that leaf. An `Ignore` may have a guard, which makes it a guarded drop, but no target, actions or effects. So `{From: Attached, On: KindExited, Type: Ignore}` keeps an attached agent attached, although `Running` above it handles `KindExited`. An `Ignore` can also be the `Else` of guarded transitions ("if g, go to Y; otherwise drop it"). It only decides for its own leaf, though: another region's transition chosen in the same microstep can still exit the state, and an `Ignore` or internal transition exits nothing, so it doesn't conflict with one that does. (An internal transition on a state that's exited that way still runs its action, after the exit actions, as in SCXML.)
 3. **Dedup.** Every leaf contributes at most one candidate. A transition reached from several leaves, as on a parallel state's ancestor, is counted once. A region with a parallel state nested inside it has several leaves, and each may contribute; rule 4 sorts out what they share.
 
-   **A fallback above a parallel state runs beside a region's own transition.** Each region's leaf searches for itself, so a transition declared on an ancestor of a parallel state, meant as "if nothing else handles it", is the candidate of every region that doesn't handle the event. When both exit something, their exit sets overlap and rule 4 drops the outer one. When either is internal and exits nothing, nothing conflicts, and both run in one microstep: in the rollout example, Root refused an `Approve` that the Approval region accepted. Either declare the fallback only on the states where it applies, such as the root's other children, or give each region that doesn't own the event an `Ignore`, which stops its search there. `fsmtest.Exhaust` reports every microstep where the fallback runs beside a region's own transition (Testing). It can't report one that runs beside a region's `Ignore`: that is the pattern just described, the fallback answering while the other regions drop the event. So a region that means to drop an event the fallback still answers, for its leaf's sake, is for the owner's own tests to check.
+   **A fallback above a parallel state runs beside a region's own transition.** Each region's leaf searches for itself, so a transition declared on an ancestor of a parallel state, meant as "if nothing else handles it", is the candidate of every region that doesn't handle the event. When both exit something, their exit sets overlap and rule 4 drops the outer one. When either is internal and exits nothing, nothing conflicts, and both run in one microstep: in the rollout example, Root refused an `Approve` that the Approval region accepted. Either declare the fallback only on the states where it applies, such as the root's other children, or give each region that doesn't own the event an `Ignore`, which stops its search there. `charttest.Exhaust` reports every microstep where the fallback runs beside a region's own transition (Testing). It can't report one that runs beside a region's `Ignore`: that is the pattern just described, the fallback answering while the other regions drop the event. So a region that means to drop an event the fallback still answers, for its leaf's sake, is for the owner's own tests to check.
 4. **Conflicts.** Two chosen transitions conflict when their exit sets overlap (see Transition domains). `Ignore` and internal transitions exit nothing, so they never conflict.
    - If one's source is a descendant of the other's, the descendant's transition wins. This is the inner-wins rule again.
    - Otherwise it's `ErrConflict`. SCXML resolves this by document order; we report it, because a conflict between unrelated regions is a modelling mistake.
@@ -274,7 +274,7 @@ Guards must have no side effects, and they get no `context.Context` because they
 
 ### Transition domains
 
-What a transition exits and enters follows from its *domain*, as in SCXML. In SCXML's terms, go-fsm's default transition type, `Normal`, is SCXML's `type="internal"`, which is local when it can be; `Reenter` is SCXML's default, `type="external"`; and go-fsm's `Internal` is SCXML's targetless transition. Its target is the state it finally lands on, after resolving any choices on the way. A choice is shorthand for the transitions it stands for, so it plays no part in the domain. The whole machine sits inside an implicit top state, which is a composite, so every transition has a domain.
+What a transition exits and enters follows from its *domain*, as in SCXML. In SCXML's terms, go-statechart's default transition type, `Normal`, is SCXML's `type="internal"`, which is local when it can be; `Reenter` is SCXML's default, `type="external"`; and go-statechart's `Internal` is SCXML's targetless transition. Its target is the state it finally lands on, after resolving any choices on the way. A choice is shorthand for the transitions it stands for, so it plays no part in the domain. The whole machine sits inside an implicit top state, which is a composite, so every transition has a domain.
 
 - **The domain.** If the transition isn't a `Reenter`, its source is a composite, and its target is inside the source, the domain is the source. This is a *local* transition: the source isn't exited. Otherwise the domain is the innermost composite that's a proper ancestor of both source and target. A parallel state is never a domain, because exiting part of one would leave its regions out of step.
 - **The exit set** is every active state below the domain, exited innermost first.
@@ -351,7 +351,7 @@ There are two ways for a transition to cause work, and they're used for differen
 | Outcome | none; an action can't fail (below) | reported back by the owner as an event, e.g. `KindStopped` or `KindStopFailed` |
 | Testing | assert on the context | assert on `res.Effects` as plain values, with no fakes needed |
 
-- **Order.** `Fire` returns every effect produced during its run-to-completion, across all its microsteps, in the order they were produced. The owner runs them in that order, or starts them in that order if it runs them concurrently. go-fsm doesn't care which.
+- **Order.** `Fire` returns every effect produced during its run-to-completion, across all its microsteps, in the order they were produced. The owner runs them in that order, or starts them in that order if it runs them concurrently. go-statechart doesn't care which.
 - **The commit comes first.** Effects are returned only for microsteps that committed. An aborted microstep (`ErrCommit`) returns none, so no external work starts for a transition that was never recorded.
 - **An error part-way** returns the effects of the microsteps that completed, alongside the error (see Executing a microstep). Those transitions happened, so their work must still run.
 - **Timers are effects too.** An action that wants a timer emits an effect asking for it, and the owner fires the event when it's due.
@@ -374,8 +374,8 @@ A choice is shorthand for guarded transitions: the transition's own guard decide
 
 | Declared as | Exit and entry | Commit | Use |
 |---|---|---|---|
-| `Type: fsm.Internal` | No | Yes, with the configuration unchanged, so a change to the context is saved | Change the context without changing state, e.g. steer a running turn |
-| `Type: fsm.Reenter` | Yes, for the state and its active descendants | Yes, even when the configuration comes back the same | Restart a state, running its exit and entry actions again, e.g. begin a fresh nudge cycle |
+| `Type: statechart.Internal` | No | Yes, with the configuration unchanged, so a change to the context is saved | Change the context without changing state, e.g. steer a running turn |
+| `Type: statechart.Reenter` | Yes, for the state and its active descendants | Yes, even when the configuration comes back the same | Restart a state, running its exit and entry actions again, e.g. begin a fresh nudge cycle |
 
 A `Normal` transition whose target is its own source is rejected: it's spelt `Reenter`, so the intent is clear.
 
@@ -460,12 +460,12 @@ Exclusive guards can't be checked statically. `ErrAmbiguous` catches them when t
 
 - **`Configuration`, `Is` and `Can`:** for callers and tests.
 - **Names.** Every guard and action has a `Name`, which `Define` requires, because Go has no usable name for a closure: one made by a helper such as `on` reports itself as `on[...].func1`. The diagram, the listing and the observer all show the names. An effect is shown by its type.
-- **`def.Mermaid()`:** draws the definition as a state diagram, with regions as parallel blocks, guards as edge labels, and choice branches numbered in order. It leaves `Ignore` transitions out, as self-loops that say nothing happens: in slop-bot's agent machine they were over half the edges. `Mermaid(fsm.ShowIgnores())` draws them. `Describe()` always lists them. slop-bot's docs can embed the agent machine and regenerate it, with a golden test so the diagram can't drift from the code.
+- **`def.Mermaid()`:** draws the definition as a state diagram, with regions as parallel blocks, guards as edge labels, and choice branches numbered in order. It leaves `Ignore` transitions out, as self-loops that say nothing happens: in slop-bot's agent machine they were over half the edges. `Mermaid(statechart.ShowIgnores())` draws them. `Describe()` always lists them. slop-bot's docs can embed the agent machine and regenerate it, with a golden test so the diagram can't drift from the code.
 - **`def.States()`:** every state's ID in document order, pseudo-states included, for an owner's own tables and checks.
 - **`def.Inside(s, anc)`:** whether `s` is a proper descendant of `anc`, false for a state the definition doesn't have, for checks over `Taken`'s sources.
-- **`def.Fallbacks()`:** the event kinds that a state, and a state inside a parallel state at or below it, both take a transition on, `Ignore`s aside, in the order their first transitions are declared. Only those can run a fallback beside a region's own transition (rule 3 of Choosing transitions). It says where to look, not that it happens: guards, and rule 4 dropping an outer transition that exits what the inner one does, decide that, and `fsmtest.Exhaust` checks it.
+- **`def.Fallbacks()`:** the event kinds that a state, and a state inside a parallel state at or below it, both take a transition on, `Ignore`s aside, in the order their first transitions are declared. Only those can run a fallback beside a region's own transition (rule 3 of Choosing transitions). It says where to look, not that it happens: guards, and rule 4 dropping an outer transition that exits what the inner one does, decide that, and `charttest.Exhaust` checks it.
 - **`def.Describe()`:** a text listing of the definition: the state tree, indented, with each state's transitions under it. It's the reading view of the hierarchy for anyone without a diagram renderer, agents included, and it gets a golden test too.
-- **An `Observer`** (`Options.Observer`): called with each microstep that committed, after the commit, as a `*Microstep`: the move the hook saved, without the contexts, in a copy of its own. An aborted microstep is reported by `Fire`'s error instead. It's also called with each ignored or unhandled event, as a `*Drop` with the snapshot it was dropped in, so a test can check an event is never dropped where it mustn't be. Both take a struct so that what they're told can grow without breaking every observer. `fsm.Observers(a, b, ...)` tells several, in order, so a logger and an owner's own observer can both watch. The caller supplies the logger, as the repo's rule is to inject loggers. go-fsm doesn't log.
+- **An `Observer`** (`Options.Observer`): called with each microstep that committed, after the commit, as a `*Microstep`: the move the hook saved, without the contexts, in a copy of its own. An aborted microstep is reported by `Fire`'s error instead. It's also called with each ignored or unhandled event, as a `*Drop` with the snapshot it was dropped in, so a test can check an event is never dropped where it mustn't be. Both take a struct so that what they're told can grow without breaking every observer. `statechart.Observers(a, b, ...)` tells several, in order, so a logger and an owner's own observer can both watch. The caller supplies the logger, as the repo's rule is to inject loggers. go-statechart doesn't log.
 
 ## Helpers
 
@@ -480,9 +480,9 @@ These come from slop-bot's review of the API before its first version (2026-11-2
 - **Transition names.** `TransitionSpec.Name` is optional. When set, it names the transition everywhere a transition is named: in `Mermaid()`, `Describe()`, errors, the observer, `Taken` and `Note.Transition`. Otherwise it's `From --On--> To`. `Taken` lists the microstep's transitions, in the order they ran, each with its name, region, source, final target and the choice branches it took, so a hook can record a reason with each move, and tell apart a parallel move whose regions take transitions of the same name.
 - **`def.Complete(snap)`** returns a full snapshot from a partial one. Each region with no active leaf in it gets its initial entry, worked out as `Start` would but with no action run. A deep history record is filled in the same way, inside its parent, and comes back in document order, so a snapshot saved before a definition gained a region completes whole, its records included. A shallow record names one child, not leaves, so it's kept as given. The records are then checked as `Restore` checks them. It errors on a snapshot it can't complete, such as two leaves in one region. `Restore` stays strict: an owner that persists only part of the configuration calls `Complete` first, so filling in is always a visible step.
 - **`def.LeafIn(snap, region)`** returns the active leaf inside `region`, for a hook that persists one region. `ok` is false when there's none, or when there's more than one, because `region` contains parallel states.
-- **`fsmslog`** is an `Observer` that logs to a `*slog.Logger`, with the logger passed in. Each microstep that committed is a line, at info unless `WithLevel` says otherwise: its event kind, transitions (each with the choice branches it took, as `name [branch, ...]`), the leaves before and after, and the notes, if any; nothing is formatted when the level is off. An unhandled event is a line at warn, and an ignored one at debug, each with the leaves it was dropped in. `WithAttrs` adds attributes to every line, such as an agent's id.
+- **`chartslog`** is an `Observer` that logs to a `*slog.Logger`, with the logger passed in. Each microstep that committed is a line, at info unless `WithLevel` says otherwise: its event kind, transitions (each with the choice branches it took, as `name [branch, ...]`), the leaves before and after, and the notes, if any; nothing is formatted when the level is off. An unhandled event is a line at warn, and an ignored one at debug, each with the leaves it was dropped in. `WithAttrs` adds attributes to every line, such as an agent's id.
 
-- **`fsmactor`,** an optional package that runs a machine as an actor: the mailbox, `Post` and `Call` with replies, durable events, tracked and scoped effect work, `Close`, and an in-order retry after a refused commit. Its design is `docs/fsmactor.md`, and it's built.
+- **`chartactor`,** an optional package that runs a machine as an actor: the mailbox, `Post` and `Call` with replies, durable events, tracked and scoped effect work, `Close`, and an in-order retry after a refused commit. Its design is `docs/chartactor.md`, and it's built.
 
 ## Recipes
 
@@ -492,14 +492,14 @@ Patterns an owner needs, with no machinery of their own.
 - **Time.** Actions have no clock, so an event that needs the time carries it: the owner sets `At time.Time` on the event before firing it, and an action copies it into the context, e.g. the time a state was entered. Tests then set the time too.
 - **Timers.** An entry action arms a generation, `gen := c.Timers.Arm(name)`, and emits `StartTimer{name, after, gen}`. The exit action disarms it and emits `StopTimer{name}`. The owner fires `Timeout{name, gen}` when the timer goes off. The transition on `Timeout` is guarded by `c.Timers.Current(ev.Name, ev.Gen)`, with an `Else` that ignores it. So a timer that fired just as it was stopped, or that was armed again, is dropped. `examples/connsup` is the worked version.
 - **Where a reply goes.** Each action sees the changes of those that ran before it: exits, then transitions and their branches, then entries. A reply or an effect whose value a transition's action works out goes on that transition, or on an entry action, not on the exit of the state being left, which runs first.
-- **Moves that must go together are one microstep.** Each microstep commits on its own, a raised event's included, and a refused commit ends the `Fire` with the earlier microsteps done (Errors part-way through a chain). So a move made of a transition and the raised event it starts can be saved half done: in the rollout example, a health breach raises `Abort`, and a store that refuses `Abort`'s row leaves the saved state breached but still rolling out, a state no event reaches. When the second half must not be lost, make it the same microstep: one transition with the whole move, or a choice that branches to where the raised event would have gone. When it can't be, the owner handles the half-done state on restart, as the rollout example's `Recover` does for a row saved in `Breached`, and gives `fsmtest.Exhaust` a seed in it (`x.From`), so it's explored.
+- **Moves that must go together are one microstep.** Each microstep commits on its own, a raised event's included, and a refused commit ends the `Fire` with the earlier microsteps done (Errors part-way through a chain). So a move made of a transition and the raised event it starts can be saved half done: in the rollout example, a health breach raises `Abort`, and a store that refuses `Abort`'s row leaves the saved state breached but still rolling out, a state no event reaches. When the second half must not be lost, make it the same microstep: one transition with the whole move, or a choice that branches to where the raised event would have gone. When it can't be, the owner handles the half-done state on restart, as the rollout example's `Recover` does for a row saved in `Breached`, and gives `charttest.Exhaust` a seed in it (`x.From`), so it's explored.
 - **Persisting one region.** A hook that stores only one region's leaf reads it with `LeafIn(c.To, region)`. On restart, it rebuilds the snapshot with `Complete`. Under "carry on, save later", the hook returns nil when the write fails, and the owner marks the record dirty and rewrites it later. The hook may keep values it derived, such as the leaf or the fields it meant to write. It must not keep the contexts, as `After` becomes the live one.
 - **Request and reply.** A caller that needs an answer, such as an attach that wants its plan or a reason it was refused, reads it from the result:
   - the effects `Fire` returned
   - the error
   - `m.Context()` after `Fire`
 
-  A refusal is best decided by `Can(ev)` before firing, or by a transition that emits a `Refused{reason}` effect. Under `fsmactor`, the result's effects and the context stay on the actor's goroutine, so a call is answered by a `Reply` effect the actor routes to its caller instead. That can come from a later microstep, after asynchronous work. `fsmactor`'s design covers it.
+  A refusal is best decided by `Can(ev)` before firing, or by a transition that emits a `Refused{reason}` effect. Under `chartactor`, the result's effects and the context stay on the actor's goroutine, so a call is answered by a `Reply` effect the actor routes to its caller instead. That can come from a later microstep, after asynchronous work. `chartactor`'s design covers it.
 
 ## Errors
 
@@ -543,28 +543,28 @@ These are sentinel errors, for checking with `errors.Is`. They wrap details: the
   Its randomness is derived by hand from PCG's output, as `math/rand/v2` fixes PCG's algorithm but not how its other methods use it, so a Go release can't rewrite the trace.
 
   It's the reference for changing how the engine works rather than what it does: making it faster must reproduce the trace exactly. Every order change made deliberately in the engine (effects before or after actions, exit order, entry order, which leaf's candidate comes first) fails it. Regenerate it with `-update` only for a change meant to change behaviour, in its own commit, saying why.
-- **A test helper,** `fsmtest.Exhaust(def, x)`, that explores the configurations reachable from `Start`, breadth first, and fires every event in each. It reports `ErrAmbiguous`, `ErrConflict` and `ErrUnhandled` cases, so a definition's guards and coverage are checked in its owner's own tests.
+- **A test helper,** `charttest.Exhaust(def, x)`, that explores the configurations reachable from `Start`, breadth first, and fires every event in each. It reports `ErrAmbiguous`, `ErrConflict` and `ErrUnhandled` cases, so a definition's guards and coverage are checked in its owner's own tests.
   - **It carries the context** each event leaves, since guards read it: a state reached only once the context has changed (a number dialled in full, a failure count used up) is explored too.
   - **`x.Key`** decides when two contexts count as the same configuration. Without it, the first context to reach a configuration wins. A key over unbounded data is cut off by `x.Limit`. An exploration a limit cut short sets `Report.Truncated`, and `AssertExhaustive` fails it unless `x.AllowTruncated` says that's expected: a limit too low would otherwise pass as proof.
   - **The result lists the states visited.** `AssertExhaustive` fails for each problem `x.Allow` doesn't accept, and for each state in `x.Reach` never visited, so a test says which states it expects the exploration to cover, and a gap can't pass unnoticed. A test that reads one `Report` several ways, rather than through `AssertExhaustive`, asks `r.Unvisited(x.Reach)`.
-  - **Each problem says what kind it is,** in `Problem.Kind`: an event that failed, Start failing, a seed that didn't restore, a broken invariant, a failed step check, or a fallback beside a region's own transition. `Problem.Seed` says which seed's exploration found it, the index into `x.From`, or -1 for Start's, as each configuration is explored once, by whichever path reached it first. `fsmtest.IsCheckFailure` accepts the problems the owner's own checks raised (an invariant, a step check, or a refusal by `x.OnCommit`), for a test that asserts those elsewhere.
-  - **A fallback beside a region's own transition is a problem,** of kind `Fallback`, wrapping `fsmtest.ErrFallback`: a microstep that took two transitions, one from a proper ancestor of the other's source. Each distinct pair an event takes, across its `Fire`'s microsteps, is a problem of its own, so an `Allow` that accepts one pair can't hide another. As each leaf's search stops at its first candidate, the outer one was reached from another region's leaf: the trap in rule 3 of Choosing transitions. It's checked on every microstep of every event fired, Start's and raised events' included, and `Reached` is the configuration the event reached, or where its `Fire` stopped. A later microstep failing doesn't hide it, nor an `Allow` that accepts that failure: the fallback is reported before the failure. The report has every event that takes a pair, so an `Allow` sees each. A trap in one region is found in every configuration of the others, so `AssertExhaustive` prints each pair once, by its first occurrence that no `Allow` accepts. The message names the event's kind, and each transition's name, source and target, as names needn't be unique. Watching makes each microstep build its move, which costs an exploration a third of its time, so it's done only for a definition whose `Fallbacks()` isn't empty: one with no such kind can't take one. It watches every event, not only those of the kinds listed, as an event of any kind can raise one that is. An owner whose outer transition is meant to run beside the region's, such as one that only counts events, accepts it with an `Allow` func over `errors.Is(p.Err, fsmtest.ErrFallback)`.
+  - **Each problem says what kind it is,** in `Problem.Kind`: an event that failed, Start failing, a seed that didn't restore, a broken invariant, a failed step check, or a fallback beside a region's own transition. `Problem.Seed` says which seed's exploration found it, the index into `x.From`, or -1 for Start's, as each configuration is explored once, by whichever path reached it first. `charttest.IsCheckFailure` accepts the problems the owner's own checks raised (an invariant, a step check, or a refusal by `x.OnCommit`), for a test that asserts those elsewhere.
+  - **A fallback beside a region's own transition is a problem,** of kind `Fallback`, wrapping `charttest.ErrFallback`: a microstep that took two transitions, one from a proper ancestor of the other's source. Each distinct pair an event takes, across its `Fire`'s microsteps, is a problem of its own, so an `Allow` that accepts one pair can't hide another. As each leaf's search stops at its first candidate, the outer one was reached from another region's leaf: the trap in rule 3 of Choosing transitions. It's checked on every microstep of every event fired, Start's and raised events' included, and `Reached` is the configuration the event reached, or where its `Fire` stopped. A later microstep failing doesn't hide it, nor an `Allow` that accepts that failure: the fallback is reported before the failure. The report has every event that takes a pair, so an `Allow` sees each. A trap in one region is found in every configuration of the others, so `AssertExhaustive` prints each pair once, by its first occurrence that no `Allow` accepts. The message names the event's kind, and each transition's name, source and target, as names needn't be unique. Watching makes each microstep build its move, which costs an exploration a third of its time, so it's done only for a definition whose `Fallbacks()` isn't empty: one with no such kind can't take one. It watches every event, not only those of the kinds listed, as an event of any kind can raise one that is. An owner whose outer transition is meant to run beside the region's, such as one that only counts events, accepts it with an `Allow` func over `errors.Is(p.Err, charttest.ErrFallback)`.
   - **An exploration with nothing to start from,** no `x.NewCtx` and no `x.From`, panics at once, saying so.
   - **`x.From`** adds seeds, each a snapshot and a context restored as a starting point, for states that are costly to reach by events, such as those a recorded run passed through. With no `x.NewCtx`, only the seeds are explored.
-  - **`x.Invariant`** is checked on every machine the exploration reaches, the seeds' and Start's included, and a failure is a problem wrapping `fsmtest.ErrInvariant`, with the configuration that broke it in `Reached`. Each broken configuration is reported once, by the first event found to reach it. It's the rule a definition must keep in every state, such as "a lease is held only while attached", checked across every path to it.
-  - **`x.Step`** is checked after every event that succeeded, Start's included, given the configuration it was fired in, the event, the effects its `Fire` returned (its raised events' included), and the machine and context it left. It's for rules about what a step does rather than where it lands, such as "no step emits `Finish` twice", which an invariant can't see. It isn't given the seeds, which no event reached. For Start's step, `Step.Start` is set and `From` is the empty snapshot, as in a `Commit`. Its context is a copy, so the check may change it. A failure is a problem wrapping `fsmtest.ErrStep`, apart from an invariant's `ErrInvariant` so an `Allow` func can tell them apart, with the configuration reached in `Reached`. Each step is checked once, as each configuration's events are fired once.
+  - **`x.Invariant`** is checked on every machine the exploration reaches, the seeds' and Start's included, and a failure is a problem wrapping `charttest.ErrInvariant`, with the configuration that broke it in `Reached`. Each broken configuration is reported once, by the first event found to reach it. It's the rule a definition must keep in every state, such as "a lease is held only while attached", checked across every path to it.
+  - **`x.Step`** is checked after every event that succeeded, Start's included, given the configuration it was fired in, the event, the effects its `Fire` returned (its raised events' included), and the machine and context it left. It's for rules about what a step does rather than where it lands, such as "no step emits `Finish` twice", which an invariant can't see. It isn't given the seeds, which no event reached. For Start's step, `Step.Start` is set and `From` is the empty snapshot, as in a `Commit`. Its context is a copy, so the check may change it. A failure is a problem wrapping `charttest.ErrStep`, apart from an invariant's `ErrInvariant` so an `Allow` func can tell them apart, with the configuration reached in `Reached`. Each step is checked once, as each configuration's events are fired once.
   - **`x.Observer`** is given to every machine the exploration makes, to watch each microstep.
-  - **`x.OnCommit`** is set as the commit hook of every machine the exploration makes, Start's included, so the owner's hook, such as the mapping from a commit to a stored row, runs on every explored step. An error refuses the commit, as it would in the owner, and shows as a problem wrapping `fsm.ErrCommit`. With several workers it's called in no fixed order, so the hook must decide from its own commit only, for the report to be the same whatever their number.
+  - **`x.OnCommit`** is set as the commit hook of every machine the exploration makes, Start's included, so the owner's hook, such as the mapping from a commit to a stored row, runs on every explored step. An error refuses the commit, as it would in the owner, and shows as a problem wrapping `statechart.ErrCommit`. With several workers it's called in no fixed order, so the hook must decide from its own commit only, for the report to be the same whatever their number.
   - **The report counts** the configurations explored and the events fired, for a sense of an exploration's size.
   - **`x.Workers`** fires events on that many goroutines, by default one per CPU. The search goes a level at a time, and through each level a batch of configurations at a time: each batch's events are fired in parallel, then their outcomes are merged in the order one goroutine would have found them, so the report is the same for any number of workers. Batches bound the memory a level holds. With several workers, the definition's guards and actions and the context's `Clone` run concurrently, each on its own context, and one `Event` value is fired in several configurations at once, so none of them may change anything shared, such as a map in an event. The `Observer` and `OnCommit` are called one call at a time, in no fixed order. A panic or `t.FailNow` in a guard or action reaches the caller as it would with one worker. `Key`, `EventsFor`, `Invariant` and `Step` run on the calling goroutine, a batch at a time: `EventsFor` before the batch is fired, `Key`, `Invariant` and `Step` in the merge. `Workers: 1` is one configuration at a time, as before.
-- **A clone check,** `fsmtest.AssertDeepClone(t, c, opts...)`. It walks a context and its `Clone()` together, by reflection, naming the field for any failure. It fails when:
+- **A clone check,** `charttest.AssertDeepClone(t, c, opts...)`. It walks a context and its `Clone()` together, by reflection, naming the field for any failure. It fails when:
   - **the two aren't deeply equal.** A `Clone` that drops a field would otherwise pass, and the commit would save, and make live, a context missing it.
   - **they share a pointer, slice or map.** A shallow `Clone` would let an aborted microstep's actions reach the live context, and nothing else would catch it.
 
   Values that are meant to be shared aren't flagged:
   - `time.Time`, whose copies share a `*Location`, is compared by value
   - channels and funcs are shared by design
-  - `fsmtest.Shared("Logger")` marks other fields (a logger, a read-only config) as deliberately shared
+  - `charttest.Shared("Logger")` marks other fields (a logger, a read-only config) as deliberately shared
 
   Every owner's tests call it on a fully populated context.
 - **Golden tests** for `Mermaid()` and `Describe()`. The golden files are generated, so their directory gets a `.gitattributes` with `linguist-generated=true`.
@@ -572,7 +572,7 @@ These are sentinel errors, for checking with `errors.Is`. They wrap details: the
 
 ## How slop-bot's agents would use it
 
-This is an outline, not every state or transition; the mapping is worked out when slop-bot adopts go-fsm. It follows the WP3 inventory and `phase.go`.
+This is an outline, not every state or transition; the mapping is worked out when slop-bot adopts go-statechart. It follows the WP3 inventory and `phase.go`.
 
 ```mermaid
 stateDiagram-v2
@@ -641,7 +641,7 @@ stateDiagram-v2
 
 ## Project setup
 
-- **Code:** the package `fsm`, plus `fsmtest` for test helpers, `fsmslog` for logging, `fsmactor` for running a machine as an actor (`docs/fsmactor.md`), and three worked examples in `examples/`: telephone, connsup and rollout. Go 1.27.5 or later, generics throughout.
+- **Code:** the package `statechart`, plus `charttest` for test helpers, `chartslog` for logging, `chartactor` for running a machine as an actor (`docs/chartactor.md`), and three worked examples in `examples/`: telephone, connsup and rollout. Go 1.27.5 or later, generics throughout.
 - **Quality tooling** (`CONTRIBUTING.md`): `test.sh` lints (any finding fails) and runs `go test -race`, fuzz seeds included; `quality.sh` ratchets coverage; `mutation.sh` ratchets mutation scores, weekly; `scan.sh` runs govulncheck and gitleaks. The tools are pinned in their own module, `tools/`, so the library takes no dependency on them.
 - **CI:** GitHub Actions run the same scripts, plus CodeQL, with actions pinned by SHA.
 - **Releases:** semver tags, each with its entry in `CHANGELOG.md`: what changed, and for a breaking change, how to move to it. slop-bot requires a tagged version, so it doesn't need a `replace`.
@@ -680,7 +680,7 @@ From the second review, of the design against itself and the prototype, 2026-11-
 From the user, deciding the last open question, 2026-11-29:
 
 21. **The commit sees the context** (the open question from the second review; user's answer, 2026-11-29). Actions run on a deep copy of the context, then the commit saves the move and the copy together, then both take effect. The guarantee becomes "commit before anything outside the machine sees the move", which is what "commit before any action" was for. The costs are accepted:
-    - the context type has a deep `Clone()`, checked in its owner's tests by `fsmtest.AssertDeepClone`
+    - the context type has a deep `Clone()`, checked in its owner's tests by `charttest.AssertDeepClone`
     - the owner reaches the context through `m.Context()` each time
     - the hook runs for internal transitions too, and decides whether to write by comparing `After` with what it last saved
 
@@ -690,26 +690,26 @@ From slop-bot's first real definition (35 states, 222 transitions), 2026-11-29, 
 23. **The commit says more:** `Commit.Taken`, each transition with its region, source, target and branches, beside `Commit.Transitions`, which stays as it was; and `Commit.Notes`, the details actions add with `out.Note`.
 24. **Actions can ask what the microstep exits,** with `out.Exited(s)`. `Out` gains `Note` and `Exited`, so a hand-written `Out` in an owner's test needs both.
 25. **`Mermaid()` leaves ignores out by default;** `ShowIgnores()` draws them.
-26. **`fsmtest.Exhaust` explores from seeds** restored from snapshots, checks invariants after every event, and passes an observer to its machines. It keys configurations by state index, not by printing them.
-27. **`fsmactor`'s `AfterEvent` gets a `Handled`:** the event and its error beside the view, the context and the `Work`, so the owner can log refused moves.
+26. **`charttest.Exhaust` explores from seeds** restored from snapshots, checks invariants after every event, and passes an observer to its machines. It keys configurations by state index, not by printing them.
+27. **`chartactor`'s `AfterEvent` gets a `Handled`:** the event and its error beside the view, the context and the `Work`, so the owner can log refused moves.
 
 From the user, 2026-11-29, for v0.4.0:
 
-28. **`fsmtest.Exhaust` explores in parallel,** on `Exploration.Workers` goroutines (one per CPU by default), with a report that doesn't depend on the number. It numbers states once, from `Definition.States()`, so the workers can key configurations without sharing anything they change.
+28. **`charttest.Exhaust` explores in parallel,** on `Exploration.Workers` goroutines (one per CPU by default), with a report that doesn't depend on the number. It numbers states once, from `Definition.States()`, so the workers can key configurations without sharing anything they change.
 
 From slop-bot's adoption on v0.4.0 (a commit hook that persists each step, and its exhaustive tests), approved by the user for v0.5.0, 2026-11-30. Three of them change the API, which a v0 release may:
 
 29. **Notes say where they came from:** `Commit.Notes` is a `[]Note`, each with its text, region and transition, so a hook picks one region's notes out by region rather than by convention.
 30. **`Observer.Dropped` gets the snapshot** the event was dropped in, as `Microstep` gets the snapshots it moved between. Every `Observer` needs the new parameter.
-31. **`fsmtest.Exploration` gains the `Effect` type parameter,** for `x.Step`, a check given each step's event and effects. It also gains `x.OnCommit`, the owner's commit hook run on every explored step, and the report counts the configurations explored and the events fired.
+31. **`charttest.Exploration` gains the `Effect` type parameter,** for `x.Step`, a check given each step's event and effects. It also gains `x.OnCommit`, the owner's commit hook run on every explored step, and the report counts the configurations explored and the events fired.
 32. **Start's event may be the zero `Event`:** the engine never calls its `Kind`, so an owner needn't keep a kind for it.
 
 From the tech-debt review, approved by the user for v0.6.0, 2026-11-30, with slop-bot's agreement. They change the API, as a v0 release may, so that later growth doesn't:
 
-33. **The observer is told in structs:** `Microstep(*Microstep)` and `Dropped(*Drop)`, so what it's told can grow without breaking every observer, as decision 30 did. `Commit` embeds the `Microstep`, so the hook and the observer are told the same move, each in a copy of its own. `fsm.Observers` tees several.
+33. **The observer is told in structs:** `Microstep(*Microstep)` and `Dropped(*Drop)`, so what it's told can grow without breaking every observer, as decision 30 did. `Commit` embeds the `Microstep`, so the hook and the observer are told the same move, each in a copy of its own. `statechart.Observers` tees several.
 34. **`Commit.Transitions` goes:** it was `Taken[i].Name`.
-35. **Start is a flag, not an empty `From`:** `Microstep.Start` and `fsmtest.Step.Start`, with `From` the empty snapshot in both.
+35. **Start is a flag, not an empty `From`:** `Microstep.Start` and `charttest.Step.Start`, with `From` the empty snapshot in both.
 36. **`Note.Taken`** is the index of the note's transition in `Taken`, as names needn't be unique.
-37. **`fsmtest`'s report says more and asks less:** `Problem.Kind` and `Problem.Seed`, `IsCheckFailure`, `Report.Unvisited`, a `Step` given a copy of the context, and an `Exploration` with nothing to start from caught at once. `fsmactor.Post` loses the options it ignored.
-38. **`fsmtest.Exhaust` reports a fallback beside a region's own transition** (problem kind `Fallback`), on by default: the rollout example shipped with one. An exploration that passed may fail now. `def.Inside` is what it checks with, and `def.Fallbacks` says whether there's anything to check.
-39. **`Complete` fills in deep history records,** not just the leaves: a record saved before a definition gained a region is missing it too, and filling only the leaves left `Complete` rejecting the snapshots it exists for. `Restore` stays strict. `fsmslog` logs the choice branches taken, and `Taken.To` stays the history state as declared: where a re-entry landed is a set, already in `Microstep.To`.
+37. **`charttest`'s report says more and asks less:** `Problem.Kind` and `Problem.Seed`, `IsCheckFailure`, `Report.Unvisited`, a `Step` given a copy of the context, and an `Exploration` with nothing to start from caught at once. `chartactor.Post` loses the options it ignored.
+38. **`charttest.Exhaust` reports a fallback beside a region's own transition** (problem kind `Fallback`), on by default: the rollout example shipped with one. An exploration that passed may fail now. `def.Inside` is what it checks with, and `def.Fallbacks` says whether there's anything to check.
+39. **`Complete` fills in deep history records,** not just the leaves: a record saved before a definition gained a region is missing it too, and filling only the leaves left `Complete` rejecting the snapshots it exists for. `Restore` stays strict. `chartslog` logs the choice branches taken, and `Taken.To` stays the history state as declared: where a re-entry landed is a set, already in `Microstep.To`.
