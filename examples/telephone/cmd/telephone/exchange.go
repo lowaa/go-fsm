@@ -3,7 +3,7 @@ package main
 import (
 	"strings"
 
-	"github.com/lowaa/go-fsm/examples/telephone"
+	"github.com/lowaa/go-statechart/examples/telephone"
 )
 
 // busyNumber is the one number that is always engaged.

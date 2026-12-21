@@ -6,18 +6,18 @@ import (
 	"log/slog"
 	"sync"
 
-	"github.com/lowaa/go-fsm/fsmactor"
+	"github.com/lowaa/go-statechart/chartactor"
 )
 
 var errNoConn = errors.New("connsup: no connection for that attempt")
 
 type (
-	work    = fsmactor.Work[State, Event, *Context]
-	step    = fsmactor.Step[State, Event, *Context]
-	handled = fsmactor.Handled[State, Event, *Context]
+	work    = chartactor.Work[State, Event, *Context]
+	step    = chartactor.Step[State, Event, *Context]
+	handled = chartactor.Handled[State, Event, *Context]
 )
 
-// runner does what the machine asks for, as the actor's fsmactor.Runner.
+// runner does what the machine asks for, as the actor's chartactor.Runner.
 // Dialling and pinging can fail and take time, so they run as the actor's
 // tracked work, and report back as events: the only way the outside reaches
 // the machine.
@@ -41,13 +41,13 @@ type runner struct {
 
 	// timers are the timers running, by name. Only Run touches them, on the
 	// actor's goroutine, so they need no lock.
-	timers map[TimerName]*fsmactor.Pending
+	timers map[TimerName]*chartactor.Pending
 }
 
 func newRunner(cfg *Config) *runner {
 	return &runner{
 		addr: cfg.Addr, dialer: cfg.Dialer, log: cfg.Logger,
-		conns: map[int]Conn{}, timers: map[TimerName]*fsmactor.Pending{},
+		conns: map[int]Conn{}, timers: map[TimerName]*chartactor.Pending{},
 	}
 }
 

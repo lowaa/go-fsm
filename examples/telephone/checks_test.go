@@ -9,13 +9,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/lowaa/go-fsm/fsmtest"
+	"github.com/lowaa/go-statechart/charttest"
 )
 
 var update = flag.Bool("update", false, "rewrite the diagram in README.md")
 
 func TestContextDeepClone(t *testing.T) {
-	fsmtest.AssertDeepClone(t, &Ctx{Digits: []rune("555"), Caller: "alice"})
+	charttest.AssertDeepClone(t, &Ctx{Digits: []rune("555"), Caller: "alice"})
 }
 
 // Every event in every reachable configuration is handled, if only by an
@@ -23,7 +23,7 @@ func TestContextDeepClone(t *testing.T) {
 func TestEveryEventIsHandledEverywhere(t *testing.T) {
 	def, err := Definition()
 	require.NoError(t, err)
-	fsmtest.AssertExhaustive(t, def, &fsmtest.Exploration[State, Event, *Ctx, Effect]{
+	charttest.AssertExhaustive(t, def, &charttest.Exploration[State, Event, *Ctx, Effect]{
 		NewCtx: func() *Ctx { return &Ctx{} },
 		// The digits dialled so far are in the context, and decide where
 		// the number goes, so they're part of what makes two configurations

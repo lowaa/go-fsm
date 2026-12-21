@@ -1,4 +1,4 @@
-package fsm
+package statechart
 
 import (
 	"fmt"
@@ -276,7 +276,7 @@ func (d *Definition[S, K, E, C, F]) Inside(s, anc S) bool {
 // it, both take a transition on, ignores aside. Only an event of such a kind,
 // fired or raised, can run a transition beside one inside its source, as a
 // fallback declared above a parallel state does beside a region's own:
-// fsmtest.Exhaust watches for that when the list isn't empty.
+// charttest.Exhaust watches for that when the list isn't empty.
 func (d *Definition[S, K, E, C, F]) Fallbacks() []K {
 	return slices.Clone(d.fallbacks)
 }

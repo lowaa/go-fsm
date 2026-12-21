@@ -8,8 +8,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/lowaa/go-fsm"
-	"github.com/lowaa/go-fsm/fsmactor"
+	"github.com/lowaa/go-statechart"
+	"github.com/lowaa/go-statechart/chartactor"
 )
 
 // ErrRunTwice is returned by a second call to Run.
@@ -56,7 +56,7 @@ type Config struct {
 }
 
 // Step reports one event the actor handled. Err is nil, or the Store's
-// refusal (fsm.ErrCommit) that made the actor hold the event for a retry.
+// refusal (statechart.ErrCommit) that made the actor hold the event for a retry.
 // Ignored is true when the machine dropped the event on purpose, as it does
 // a stale outcome or a timer that was stopped.
 type Step struct {
@@ -98,9 +98,9 @@ func (p Policy) withDefaults() Policy {
 	return d
 }
 
-type actor = fsmactor.Actor[State, Kind, Event, *Context, Effect]
+type actor = chartactor.Actor[State, Kind, Event, *Context, Effect]
 
-// Supervisor keeps a connection up. The machine decides, and an fsmactor
+// Supervisor keeps a connection up. The machine decides, and a chartactor
 // runs it: one goroutine, the only one that touches the machine, takes the
 // events from a mailbox, and hands the effects to the runner.
 type Supervisor struct {
@@ -137,16 +137,16 @@ func New(cfg *Config) *Supervisor {
 		finished: make(chan struct{}),
 	}
 	s.store = &saver{cfg: c}
-	m := NewDefinition().New(NewContext(c.Policy), &fsm.Options[State, Event]{Observer: (*observer)(s)})
+	m := NewDefinition().New(NewContext(c.Policy), &statechart.Options[State, Event]{Observer: (*observer)(s)})
 	m.OnCommit(s.store.commit)
-	acfg := &fsmactor.Config[State, Kind, Event, *Context, Effect]{
+	acfg := &chartactor.Config[State, Kind, Event, *Context, Effect]{
 		Machine: m, Start: Start{}, Runner: s.runner, Clock: c.Clock,
 		OnError: s.onError, AfterEvent: s.afterEvent,
 	}
 	if c.Saving == RefuseTheMove {
-		acfg.Retry = &fsmactor.RetryPolicy{After: c.CommitRetry}
+		acfg.Retry = &chartactor.RetryPolicy{After: c.CommitRetry}
 	}
-	s.actor = fsmactor.New(acfg)
+	s.actor = chartactor.New(acfg)
 	return s
 }
 
@@ -269,11 +269,11 @@ func (s *Supervisor) afterEvent(_ context.Context, h *handled) {
 // observer records, for Processed, whether the machine ignored the event.
 type observer Supervisor
 
-func (o *observer) Microstep(*fsm.Microstep[State, Event]) {
+func (o *observer) Microstep(*statechart.Microstep[State, Event]) {
 	o.ignored = false
 }
 
-func (o *observer) Dropped(d *fsm.Drop[State, Event]) {
+func (o *observer) Dropped(d *statechart.Drop[State, Event]) {
 	o.ignored = !d.Unhandled
 }
 

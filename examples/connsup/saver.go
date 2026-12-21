@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/lowaa/go-fsm"
-	"github.com/lowaa/go-fsm/fsmactor"
+	"github.com/lowaa/go-statechart"
+	"github.com/lowaa/go-statechart/chartactor"
 )
 
 // saver is the commit hook, which saves the status before the move takes
@@ -23,14 +23,14 @@ type saver struct {
 	// commit that saves stops it, so a status that goes dirty again arms a
 	// new rewrite after CommitRetry rather than waiting out the old one.
 	dirty   bool
-	rewrite *fsmactor.Pending
+	rewrite *chartactor.Pending
 }
 
 // commit compares with the last saved status, not with c.Before: the owner
 // may have changed the context between Fires. Under RefuseTheMove a failed
 // save fails the commit; under SaveLater it marks the status dirty, and the
 // move goes ahead.
-func (s *saver) commit(ctx context.Context, c *fsm.Commit[State, Event, *Context]) error {
+func (s *saver) commit(ctx context.Context, c *statechart.Commit[State, Event, *Context]) error {
 	if s.cfg.Store == nil {
 		return nil
 	}
@@ -76,8 +76,8 @@ func (s *saver) afterEvent(w *work) {
 // less than CommitRetry. The rewrite isn't an event: the machine never hears
 // of it, as saving is the owner's business.
 func (s *saver) rewriteAfter(w *work, d time.Duration) {
-	var p *fsmactor.Pending
-	p = w.Later(d, func(ctx context.Context, v fsm.View[State], c *Context, w *work) {
+	var p *chartactor.Pending
+	p = w.Later(d, func(ctx context.Context, v statechart.View[State], c *Context, w *work) {
 		if s.rewrite != p {
 			// A commit saved, and stopped this, after its timer had fired.
 			return

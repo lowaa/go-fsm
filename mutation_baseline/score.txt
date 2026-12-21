@@ -2,5 +2,5 @@
 # A score may rise; a fall of more than 2.0 points fails.
 
 . 90.2
-./fsmactor 96.6
-./fsmtest 86.2
+./chartactor 96.6
+./charttest 86.2

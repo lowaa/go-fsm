@@ -1,7 +1,7 @@
-// Package rollout is an example of go-fsm: a canary-deployment controller.
+// Package rollout is an example of go-statechart: a canary-deployment controller.
 // It shifts a share of the traffic to a canary in steps, bakes each step
 // while it watches the canary's health, and rolls back when the health checks
-// breach their limit. The machine decides, and an fsmactor runs it: creating
+// breach their limit. The machine decides, and a chartactor runs it: creating
 // the canary, shifting traffic, sampling metrics and timers are effects, and
 // each outcome comes back as an event.
 //
@@ -13,7 +13,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/lowaa/go-fsm/fsmactor"
+	"github.com/lowaa/go-statechart/chartactor"
 )
 
 // Cluster is where the canary runs. Each call must return once ctx is done:
@@ -45,8 +45,8 @@ type AuditStore interface {
 // Clock is the controller's only source of time, which the actor's timers
 // and its retries use. Timer is what it returns.
 type (
-	Clock = fsmactor.Clock
-	Timer = fsmactor.Timer
+	Clock = chartactor.Clock
+	Timer = chartactor.Timer
 )
 
 // SystemClock is the Clock backed by package time.

@@ -1,4 +1,4 @@
-package fsm
+package statechart
 
 import (
 	"testing"

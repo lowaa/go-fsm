@@ -14,8 +14,8 @@ import (
 	"os"
 	"time"
 
-	"github.com/lowaa/go-fsm/examples/rollout"
-	"github.com/lowaa/go-fsm/fsmslog"
+	"github.com/lowaa/go-statechart/chartslog"
+	"github.com/lowaa/go-statechart/examples/rollout"
 )
 
 func main() {
@@ -65,7 +65,7 @@ func newReplay(sc *script, out, logs io.Writer) (*replay, error) {
 	ctl, err := rollout.New(&rollout.Config{
 		Plan: sc.plan, Policy: sc.policy, Clock: c,
 		Cluster: cluster{}, Metrics: &metrics{clock: c, rate: sc.rate}, Audit: &audit{p: p},
-		Observer:  fsmslog.New[rollout.State, rollout.Kind, rollout.Event](newLogger(logs)),
+		Observer:  chartslog.New[rollout.State, rollout.Kind, rollout.Event](newLogger(logs)),
 		Processed: func(rep rollout.Report) { r.reports <- rep },
 	})
 	if err != nil {

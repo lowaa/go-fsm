@@ -3,7 +3,7 @@ package rollout_test
 import (
 	"context"
 
-	"github.com/lowaa/go-fsm/examples/rollout"
+	"github.com/lowaa/go-statechart/examples/rollout"
 )
 
 // usingIt is the README's "Using it", compiled, so it can't rot:

@@ -1,10 +1,23 @@
 # Changelog
 
-What each release changed. A **breaking** change says how to move to it. Before 1.0, a minor release may break the API. The design behind each change is in `docs/design.md` (its Decisions) and `docs/fsmactor.md`.
+What each release changed. A **breaking** change says how to move to it. Before 1.0, a minor release may break the API. The design behind each change is in `docs/design.md` (its Decisions) and `docs/chartactor.md`.
 
-## Unreleased
+## v0.8.0
 
 ### Changed
+- **Breaking: renamed from go-fsm to go-statechart,** as the library is a statechart library, not a plain FSM. Only names changed: the machine behaves as before. Earlier versions stay available as `github.com/lowaa/go-fsm`.
+
+  | Old | New |
+  | --- | --- |
+  | module `github.com/lowaa/go-fsm` | `github.com/lowaa/go-statechart` |
+  | package `fsm`, at the module root | `statechart` |
+  | package `fsmactor` | `chartactor` |
+  | package `fsmtest` | `charttest` |
+  | package `fsmslog` | `chartslog` |
+  | `docs/fsmactor.md` | `docs/chartactor.md` |
+
+  - To move to it, `go get github.com/lowaa/go-statechart@v0.8.0`, change the import paths and the package qualifiers (`fsm.Machine` is `statechart.Machine`), then run `go mod tidy`. Exported identifiers keep their names, so nothing else in the code changes.
+  - **Messages carry the new names too.** Errors and panics start with the new package name (`statechart: unhandled event`, not `fsm: unhandled event`), and `chartslog` logs `statechart microstep`, `statechart ignored event` and `statechart unhandled event`. Update any log query or alert that matches the old text. Code that uses `errors.Is` needs no change.
 - **Breaking: needs Go 1.27.5 or later,** not 1.25.9. The `go` directive is now 1.27.5 (and the `toolchain` line is gone), so a module that depends on this one must be on Go 1.27.5 or newer, and its own `go` line is raised to match by `go get`. Go 1.25 no longer gets security fixes, and 1.27.5 also fixes GO-2026-7038 in `encoding/json`. Move to it by upgrading your toolchain.
 
 ## v0.7.2

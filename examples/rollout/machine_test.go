@@ -11,8 +11,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/lowaa/go-fsm"
-	"github.com/lowaa/go-fsm/fsmtest"
+	"github.com/lowaa/go-statechart"
+	"github.com/lowaa/go-statechart/charttest"
 )
 
 // These tests drive the machine with no actor, clock or fakes: the effects it
@@ -327,7 +327,7 @@ func populated() *Context {
 }
 
 func TestContextCloneIsDeep(t *testing.T) {
-	fsmtest.AssertDeepClone(t, populated())
+	charttest.AssertDeepClone(t, populated())
 }
 
 func TestStateNamesRoundTrip(t *testing.T) {
@@ -351,11 +351,11 @@ func TestStateNamesRoundTrip(t *testing.T) {
 // must keep. No problem is allowed: an event a state has no use for is
 // declared Ignore.
 func TestExhaustive(t *testing.T) {
-	fsmtest.AssertExhaustive(t, NewDefinition(), exploration())
+	charttest.AssertExhaustive(t, NewDefinition(), exploration())
 }
 
-func exploration() *fsmtest.Exploration[State, Event, *Context, Effect] {
-	return &fsmtest.Exploration[State, Event, *Context, Effect]{
+func exploration() *charttest.Exploration[State, Event, *Context, Effect] {
+	return &charttest.Exploration[State, Event, *Context, Effect]{
 		NewCtx: func() *Context { return NewContext(&testPlan, &testPolicy) },
 		// The step, the weight, the run of bad samples, the approvals, and
 		// whether a sample is awaited, decide what the machine does next, and
@@ -408,7 +408,7 @@ func currentAndStale(c *Context) []Event {
 //     Fire ends; but the breach's row can be the last saved.
 //   - The step after an approved one raises StepStarted to reset Approval, so
 //     Approved at step 2 with only step 1 approved can be the last saved.
-func seeds() []fsmtest.Seed[State, *Context] {
+func seeds() []charttest.Seed[State, *Context] {
 	breached := populated()
 	breached.Bad, breached.Promoting = 2, 0
 	paused := populated()
@@ -420,7 +420,7 @@ func seeds() []fsmtest.Seed[State, *Context] {
 	last.Promoting, last.Step, last.Weight, last.Bad = 0, 3, 100, 1
 	lastBreached := last.Clone()
 	lastBreached.Bad = 2
-	return []fsmtest.Seed[State, *Context]{
+	return []charttest.Seed[State, *Context]{
 		{Snapshot: &Snapshot{Leaves: []State{Baking, Degraded, Pending}}, Ctx: last},
 		{Snapshot: &Snapshot{Leaves: []State{Baking, Breached, Pending}}, Ctx: lastBreached},
 		{Snapshot: &Snapshot{Leaves: []State{Baking, Breached, Approved}}, Ctx: breached},
@@ -435,7 +435,7 @@ func seeds() []fsmtest.Seed[State, *Context] {
 
 // invariant: the weight never exceeds 100, nor the current step's weight,
 // and every gated step passed was approved.
-func invariant(v fsm.View[State], c *Context) error {
+func invariant(v statechart.View[State], c *Context) error {
 	limit := 0
 	if c.Step > 0 {
 		limit = c.weightOf(c.Step)
@@ -458,7 +458,7 @@ func invariant(v fsm.View[State], c *Context) error {
 // stepRules: no step sets the weight twice, as a shift and a rollback both
 // do, and none from a configuration where Health is Breached sends the
 // canary more traffic: nothing is promoted while it's breached.
-func stepRules(s *fsmtest.Step[State, Event, *Context, Effect]) error {
+func stepRules(s *charttest.Step[State, Event, *Context, Effect]) error {
 	breached := slices.Contains(s.From.Leaves, Breached)
 	n := 0
 	for _, f := range s.Effects {
@@ -479,7 +479,7 @@ func stepRules(s *fsmtest.Step[State, Event, *Context, Effect]) error {
 }
 
 // commitRules are the rules checked on every commit: OnCommit takes one hook.
-func commitRules(ctx context.Context, c *fsm.Commit[State, Event, *Context]) error {
+func commitRules(ctx context.Context, c *statechart.Commit[State, Event, *Context]) error {
 	return errors.Join(noPromotionWhileUnhealthy(c), rowsHaveTheirRegionsNotes(ctx, c))
 }
 
@@ -487,7 +487,7 @@ func commitRules(ctx context.Context, c *fsm.Commit[State, Event, *Context]) err
 // on to a later step, or finishes. The step needs the context from before the
 // microstep, which a commit has and a Step doesn't; finishing keeps the step,
 // so it is seen in the configuration reached.
-func noPromotionWhileUnhealthy(c *fsm.Commit[State, Event, *Context]) error {
+func noPromotionWhileUnhealthy(c *statechart.Commit[State, Event, *Context]) error {
 	if c.Start || !slices.ContainsFunc(c.From.Leaves, func(s State) bool { return s == Degraded || s == Breached }) {
 		return nil
 	}
@@ -503,7 +503,7 @@ func noPromotionWhileUnhealthy(c *fsm.Commit[State, Event, *Context]) error {
 // rowsHaveTheirRegionsNotes maps every commit to its audit row, and checks
 // that the row has all its notes, each under its own region, and that every
 // choice the machine went through said why.
-func rowsHaveTheirRegionsNotes(_ context.Context, c *fsm.Commit[State, Event, *Context]) error {
+func rowsHaveTheirRegionsNotes(_ context.Context, c *statechart.Commit[State, Event, *Context]) error {
 	row := rowOf(c)
 	want := map[State][]string{}
 	for _, n := range c.Notes {

@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lowaa/go-fsm"
-	"github.com/lowaa/go-fsm/fsmactor"
+	"github.com/lowaa/go-statechart"
+	"github.com/lowaa/go-statechart/chartactor"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -305,7 +305,7 @@ func TestStoreFailureIsRetriedOnceItRecovers(t *testing.T) {
 	conn := newFakeConn()
 	r.nextDial().succeed(conn)
 	step := r.expect(KindDialled)
-	require.ErrorIs(t, step.Err, fsm.ErrCommit)
+	require.ErrorIs(t, step.Err, statechart.ErrCommit)
 	assert.ErrorIs(t, step.Err, errBoom)
 	r.status(connectingAfter(0)) // the move was refused
 	r.retrying()
@@ -400,7 +400,7 @@ func TestStartFailsWhenTheStoreIsDown(t *testing.T) {
 	st := newFakeStore()
 	st.failWith(errBoom)
 	sup := New(&Config{Dialer: newFakeDialer(), Clock: &fakeClock{}, Store: st})
-	assert.ErrorIs(t, sup.Run(t.Context()), fsm.ErrCommit)
+	assert.ErrorIs(t, sup.Run(t.Context()), statechart.ErrCommit)
 }
 
 // The user's last request must be the machine's last event. A refused Start
@@ -410,7 +410,7 @@ func TestRefusedCommitKeepsEventsInOrder(t *testing.T) {
 	refused := func(t *testing.T, s Step, kind Kind) {
 		t.Helper()
 		require.Equal(t, kind, s.Event.Kind())
-		require.ErrorIs(t, s.Err, fsm.ErrCommit)
+		require.ErrorIs(t, s.Err, statechart.ErrCommit)
 	}
 	// An event held behind a refused one isn't handled, so it reports no
 	// step until the retry: the order of the steps then is the order the
@@ -578,8 +578,8 @@ func TestRunAfterCloseStartsNothing(t *testing.T) {
 	assert.ErrorIs(t, sup.Run(t.Context()), ErrRunTwice)
 
 	// Nobody reads the mailbox: Start says so rather than wait for it.
-	assert.ErrorIs(t, sup.Start(), fsmactor.ErrClosed)
-	assert.ErrorIs(t, sup.Stop(), fsmactor.ErrClosed)
+	assert.ErrorIs(t, sup.Start(), chartactor.ErrClosed)
+	assert.ErrorIs(t, sup.Stop(), chartactor.ErrClosed)
 
 	// Close again, as an owner's deferred Close would: Run has finished.
 	closed := make(chan struct{})
@@ -596,5 +596,5 @@ func TestRunEndsWhenTheDefinitionCantHandleAnEvent(t *testing.T) {
 	r := newRig(t, false)
 	r.post(kindless{})
 	err := recv(t, r.done, "end of Run")
-	assert.ErrorIs(t, err, fsm.ErrUnhandled)
+	assert.ErrorIs(t, err, statechart.ErrUnhandled)
 }

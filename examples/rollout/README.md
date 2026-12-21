@@ -1,19 +1,19 @@
 # rollout
 
-A canary-deployment controller, as an example of go-fsm. It rolls a new version out to production in steps: it shifts a share of the traffic to the canary, waits for the bake time while it watches the canary's health, and moves to the next step. It rolls back when the health checks breach their limit. Some steps need a person's approval before they promote. The controller can be paused, and restarted mid-rollout from what it saved. Tools in this space, such as Argo Rollouts, work along these lines. This one is small, runs against fakes, and is written to show the library's features where a real controller would need them.
+A canary-deployment controller, as an example of go-statechart. It rolls a new version out to production in steps: it shifts a share of the traffic to the canary, waits for the bake time while it watches the canary's health, and moves to the next step. It rolls back when the health checks breach their limit. Some steps need a person's approval before they promote. The controller can be paused, and restarted mid-rollout from what it saved. Tools in this space, such as Argo Rollouts, work along these lines. This one is small, runs against fakes, and is written to show the library's features where a real controller would need them.
 
 ## How it is split
 
-The machine decides, and `fsmactor` runs it, as in `examples/connsup`.
+The machine decides, and `chartactor` runs it, as in `examples/connsup`.
 
-- **The machine** (`machine.go`, `model.go`) is a go-fsm definition. Its actions change a copy of the context and emit effects. They never do I/O.
-- **The controller** (`controller.go`) wraps an `fsmactor.Actor`:
+- **The machine** (`machine.go`, `model.go`) is a go-statechart definition. Its actions change a copy of the context and emit effects. They never do I/O.
+- **The controller** (`controller.go`) wraps a `chartactor.Actor`:
   - `Start`, `Pause`, `Resume` and `Abort` post events.
   - `Promote` is a `Call` that returns once the promoted step's traffic has shifted. The branch that promotes emits a `Defer`, and the transition that sees the weight set emits the `Reply`. A `Promote` waiting for its shift isn't answered while the rollout is paused: only once the shift is done after `Resume`, or rolled back. Its caller giving up withdraws it if the actor hasn't begun it; after that, the promotion goes ahead.
-  - `Approve` is a durable `Call`. That is safe only because something replays it, as `fsmactor` says: the caller makes each approval with `NewApproval`, stores it, then sends it, and passes what it stored to a restart as `Config.Approvals`, which the controller replays after `Recover`. Storing them is the caller's; the example only replays. Replaying any of them is safe by design, not only by contract: an approval carries the step that was current when it was made, and counts only for that step. So one refused as too early, made at step 1 for step 2, is refused again when a restart at step 2 replays it, and one that went through changes nothing.
+  - `Approve` is a durable `Call`. That is safe only because something replays it, as `chartactor` says: the caller makes each approval with `NewApproval`, stores it, then sends it, and passes what it stored to a restart as `Config.Approvals`, which the controller replays after `Recover`. Storing them is the caller's; the example only replays. Replaying any of them is safe by design, not only by contract: an approval carries the step that was current when it was made, and counts only for that step. So one refused as too early, made at step 1 for step 2, is refused again when a restart at step 2 replays it, and one that went through changes nothing.
   - `AfterEvent` publishes a `Status`.
   - `Run` ends with its `ctx`, and `Close(ctx)` stops it and waits for its work. A rollback under way is owed, so it carries on, but only as long as `Close`'s `ctx` allows: a cluster that never answers can't hold `Close` for ever.
-- **The runner** (`runner.go`) is the actor's `fsmactor.Runner`. It does the effects against the `Cluster` (create and delete the canary, set the traffic weight) and the `Metrics` source, and posts the outcomes back as events. Creating the canary is work scoped to `Preparing`, shifting traffic to `Shifting`, and a sample to `Health`. The rollback waits, through `AfterScope`, for the create and shift work it cancelled to return. Timers are `w.After`, stopped through their `Pending`.
+- **The runner** (`runner.go`) is the actor's `chartactor.Runner`. It does the effects against the `Cluster` (create and delete the canary, set the traffic weight) and the `Metrics` source, and posts the outcomes back as events. Creating the canary is work scoped to `Preparing`, shifting traffic to `Shifting`, and a sample to `Health`. The rollback waits, through `AfterScope`, for the create and shift work it cancelled to return. Timers are `w.After`, stopped through their `Pending`.
 - **The audit log** (`audit.go`) is the commit hook. It saves one row per microstep, with the move, the notes of the Traffic and Health regions, picked out by `Note.Region`, the other notes, and the snapshot and context to restart from. When the store refuses a row, the move doesn't happen. The actor holds the event and retries it with backoff (`RetryPolicy` with `Factor` and `Max`). The machine's start is the exception: a refused start row ends `Run`, as nothing has started to retry.
 - **The CLI** (`cmd/rollout`) replays a scripted deploy against simulated fakes, a good one or a bad one, and prints the audit log as it goes.
 
@@ -45,14 +45,14 @@ Everything outside the process (`Cluster`, `Metrics`, `AuditStore`, `Clock`) is 
 | Choices with named branches, their own actions and effects | `Advance` and `Judge`: each branch notes why it was taken |
 | Deep history | `Resume` returns to the step, the bake and the health state, and `Recover` restarts it all |
 | `Reenter`, internal transitions, raised events | `RestartBake` and `Recover`, metrics samples, `Breached` raising `Abort` and Traffic raising `StepStarted` |
-| `fsm.Generations` | the bake and sample timers, so a stale `Timeout` is ignored |
+| `statechart.Generations` | the bake and sample timers, so a stale `Timeout` is ignored |
 | `Commit` with `Taken` and `Notes`, by region | the audit rows (`audit.go`) |
 | `Restore` and `Complete` | restarting mid-rollout, including from a row an older version saved, before the Approval region existed |
-| `fsmactor`: `Call` with a deferred reply | `Promote` returns once the next step's weight is set |
-| `fsmactor`: a durable `Call` | `Approve` |
-| `fsmactor`: `GoScoped`, `AfterScope`, `After`, `RetryPolicy` | creating and shifting, the rollback, the timers, the audit store |
-| `fsm.Observers` and `fsmslog` | the CLI logs every microstep, beside the controller's own observer |
-| `fsmtest.Exhaust` | seeds, `EventsFor` (current and stale timeouts), an `Invariant`, a `Step` rule, and the audit hook through `OnCommit` (`machine_test.go`) |
+| `chartactor`: `Call` with a deferred reply | `Promote` returns once the next step's weight is set |
+| `chartactor`: a durable `Call` | `Approve` |
+| `chartactor`: `GoScoped`, `AfterScope`, `After`, `RetryPolicy` | creating and shifting, the rollback, the timers, the audit store |
+| `statechart.Observers` and `chartslog` | the CLI logs every microstep, beside the controller's own observer |
+| `charttest.Exhaust` | seeds, `EventsFor` (current and stale timeouts), an `Invariant`, a `Step` rule, and the audit hook through `OnCommit` (`machine_test.go`) |
 
 ## Restarting
 

@@ -3,7 +3,7 @@ package main
 import (
 	"time"
 
-	"github.com/lowaa/go-fsm/examples/rollout"
+	"github.com/lowaa/go-statechart/examples/rollout"
 )
 
 // script is a deploy to replay: the plan, how the canary behaves, and what

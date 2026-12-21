@@ -5,26 +5,26 @@ import (
 	"sync"
 	"time"
 
-	"github.com/lowaa/go-fsm"
+	"github.com/lowaa/go-statechart"
 )
 
 type (
 	// Definition is the supervisor's machine, ready to make instances from.
-	Definition = fsm.Definition[State, Kind, Event, *Context, Effect]
+	Definition = statechart.Definition[State, Kind, Event, *Context, Effect]
 	// Machine is one instance of the supervisor's machine.
-	Machine = fsm.Machine[State, Kind, Event, *Context, Effect]
+	Machine = statechart.Machine[State, Kind, Event, *Context, Effect]
 
-	spec       = fsm.Spec[State, Kind, Event, *Context, Effect]
-	stateSpec  = fsm.StateSpec[State, Event, *Context, Effect]
-	transition = fsm.TransitionSpec[State, Kind, Event, *Context, Effect]
-	branchSpec = fsm.BranchSpec[State, Event, *Context, Effect]
-	guardT     = fsm.Guard[State, Event, *Context]
-	actionT    = fsm.Action[State, Event, *Context, Effect]
-	out        = fsm.Out[State, Event, Effect]
+	spec       = statechart.Spec[State, Kind, Event, *Context, Effect]
+	stateSpec  = statechart.StateSpec[State, Event, *Context, Effect]
+	transition = statechart.TransitionSpec[State, Kind, Event, *Context, Effect]
+	branchSpec = statechart.BranchSpec[State, Event, *Context, Effect]
+	guardT     = statechart.Guard[State, Event, *Context]
+	actionT    = statechart.Action[State, Event, *Context, Effect]
+	out        = statechart.Out[State, Event, Effect]
 )
 
 var definition = sync.OnceValue(func() *Definition {
-	def, err := fsm.Define(newSpec())
+	def, err := statechart.Define(newSpec())
 	if err != nil {
 		// The spec is static, so this is a programming error, found by any test.
 		panic("connsup: invalid definition: " + err.Error())
@@ -56,19 +56,19 @@ func newSpec() *spec {
 	return &spec{
 		Root: Root,
 		States: []stateSpec{
-			{ID: Root, Type: fsm.Composite, Initial: Stopped},
+			{ID: Root, Type: statechart.Composite, Initial: Stopped},
 			{ID: Stopped, Parent: Root},
 			// Stop leaves Running from any of its states, so the exits of the
 			// states below it are what stop every timer and close the
 			// connection. A Moore machine states what is true of each state,
 			// and that is what keeps it true however the state is left.
-			{ID: Running, Parent: Root, Type: fsm.Composite, Initial: Connecting},
+			{ID: Running, Parent: Root, Type: statechart.Composite, Initial: Connecting},
 			{
 				ID: Connecting, Parent: Running,
 				Entry: []actionT{dial, startTimer(TimerConnect, connectTimeout)},
 				Exit:  []actionT{stopTimer(TimerConnect)},
 			},
-			{ID: Retry, Parent: Running, Type: fsm.Choice, Branches: []branchSpec{
+			{ID: Retry, Parent: Running, Type: statechart.Choice, Branches: []branchSpec{
 				// A choice is a junction: its guards see the context as it
 				// was before the transition's actions, so before this
 				// failure was counted. Failures is therefore one short, and
@@ -82,7 +82,7 @@ func newSpec() *spec {
 				Exit:  []actionT{stopTimer(TimerBackoff)},
 			},
 			{
-				ID: Connected, Parent: Running, Type: fsm.Composite, Initial: Healthy,
+				ID: Connected, Parent: Running, Type: statechart.Composite, Initial: Healthy,
 				Exit: []actionT{closeConn},
 			},
 			{
@@ -122,9 +122,9 @@ func concat(groups ...[]transition) []transition {
 func lifecycle() []transition {
 	return []transition{
 		{From: Stopped, On: KindStart, To: Running, Do: []actionT{resetFailures}},
-		{From: Stopped, On: KindStop, Type: fsm.Ignore},
+		{From: Stopped, On: KindStop, Type: statechart.Ignore},
 		{From: GaveUp, On: KindStart, To: Connecting, Do: []actionT{resetFailures}},
-		{From: Running, On: KindStart, Type: fsm.Ignore},
+		{From: Running, On: KindStart, Type: statechart.Ignore},
 		{From: Running, On: KindStop, To: Stopped},
 	}
 }
@@ -134,31 +134,31 @@ func connecting() []transition {
 		{From: Connecting, On: KindDialled, When: dialIsCurrent, To: Connected, Do: []actionT{resetFailures}},
 		// A late success for an attempt that has been given up on still
 		// holds a connection, which only the machine knows to be unwanted.
-		{From: Connecting, On: KindDialled, Else: true, Type: fsm.Internal, Do: []actionT{closeStale}},
+		{From: Connecting, On: KindDialled, Else: true, Type: statechart.Internal, Do: []actionT{closeStale}},
 		{From: Connecting, On: KindDialFailed, When: dialFailureIsCurrent, To: Retry, Do: []actionT{recordFailure}},
-		{From: Connecting, On: KindDialFailed, Else: true, Type: fsm.Ignore},
+		{From: Connecting, On: KindDialFailed, Else: true, Type: statechart.Ignore},
 		{From: Connecting, On: KindTimeout, When: timerIsCurrent(TimerConnect), To: Retry, Do: []actionT{recordFailure}},
-		{From: Connecting, On: KindTimeout, Else: true, Type: fsm.Ignore},
+		{From: Connecting, On: KindTimeout, Else: true, Type: statechart.Ignore},
 	}
 }
 
 func waiting() []transition {
 	return []transition{
 		{From: Waiting, On: KindTimeout, When: timerIsCurrent(TimerBackoff), To: Connecting},
-		{From: Waiting, On: KindTimeout, Else: true, Type: fsm.Ignore},
+		{From: Waiting, On: KindTimeout, Else: true, Type: statechart.Ignore},
 	}
 }
 
 func connected() []transition {
 	return []transition{
 		{From: Healthy, On: KindTimeout, When: timerIsCurrent(TimerHeartbeat), To: Pinging},
-		{From: Healthy, On: KindTimeout, Else: true, Type: fsm.Ignore},
+		{From: Healthy, On: KindTimeout, Else: true, Type: statechart.Ignore},
 		{From: Pinging, On: KindPinged, When: pingIsCurrent, To: Healthy},
-		{From: Pinging, On: KindPinged, Else: true, Type: fsm.Ignore},
+		{From: Pinging, On: KindPinged, Else: true, Type: statechart.Ignore},
 		{From: Pinging, On: KindPingFailed, When: pingFailureIsCurrent, To: Retry, Do: []actionT{recordFailure}},
-		{From: Pinging, On: KindPingFailed, Else: true, Type: fsm.Ignore},
+		{From: Pinging, On: KindPingFailed, Else: true, Type: statechart.Ignore},
 		{From: Pinging, On: KindTimeout, When: timerIsCurrent(TimerPingTimeout), To: Retry, Do: []actionT{recordFailure}},
-		{From: Pinging, On: KindTimeout, Else: true, Type: fsm.Ignore},
+		{From: Pinging, On: KindTimeout, Else: true, Type: statechart.Ignore},
 	}
 }
 
@@ -167,17 +167,17 @@ func connected() []transition {
 // a connection to close.
 func stale() []transition {
 	return []transition{
-		{From: Root, On: KindDialled, Type: fsm.Internal, Do: []actionT{closeStale}},
-		{From: Root, On: KindDialFailed, Type: fsm.Ignore},
-		{From: Root, On: KindPinged, Type: fsm.Ignore},
-		{From: Root, On: KindPingFailed, Type: fsm.Ignore},
-		{From: Root, On: KindTimeout, Type: fsm.Ignore},
+		{From: Root, On: KindDialled, Type: statechart.Internal, Do: []actionT{closeStale}},
+		{From: Root, On: KindDialFailed, Type: statechart.Ignore},
+		{From: Root, On: KindPinged, Type: statechart.Ignore},
+		{From: Root, On: KindPingFailed, Type: statechart.Ignore},
+		{From: Root, On: KindTimeout, Type: statechart.Ignore},
 	}
 }
 
 // guardOn narrows a guard to one event type. Any other event fails it.
 func guardOn[E Event](name string, fn func(c *Context, ev E) bool) guardT {
-	return guardT{Name: name, Fn: func(c *Context, ev Event, _ fsm.View[State]) bool {
+	return guardT{Name: name, Fn: func(c *Context, ev Event, _ statechart.View[State]) bool {
 		e, ok := ev.(E)
 		return ok && fn(c, e)
 	}}
@@ -191,7 +191,7 @@ var (
 	pingIsCurrent        = guardOn("ping is current", func(c *Context, ev Pinged) bool { return ev.Seq == c.Seq })
 	pingFailureIsCurrent = guardOn("ping is current", func(c *Context, ev PingFailed) bool { return ev.Seq == c.Seq })
 
-	attemptsUsedUp = guardT{Name: "attempts used up", Fn: func(c *Context, _ Event, _ fsm.View[State]) bool {
+	attemptsUsedUp = guardT{Name: "attempts used up", Fn: func(c *Context, _ Event, _ statechart.View[State]) bool {
 		return c.Failures+1 >= c.Policy.MaxAttempts
 	}}
 )

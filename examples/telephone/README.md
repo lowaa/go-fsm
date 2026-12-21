@@ -1,6 +1,6 @@
 # Telephone
 
-A classic POTS telephone line, as a [go-fsm](../../README.md) statechart. It
+A classic POTS telephone line, built on [go-statechart](../../README.md). It
 shows, in one small machine, most of what the library does.
 
 The phone is pure. `Phone.Handle(ctx, event)` returns the *effects* the phone
@@ -90,13 +90,13 @@ the phone is in, the event bubbles up to it.
   `Timeout` of an old one, as [`connsup`](../connsup) does.
 - **Deliberate silence.** Events that make no sense in a state, such as a digit
   while talking, or a call arriving while off hook, are `Ignore`d, not left
-  unhandled, so `fsmtest.AssertExhaustive` passes with no allowances.
+  unhandled, so `charttest.AssertExhaustive` passes with no allowances.
 - **Named guards.** Each guard has a name (`completes the number`, `is a key on
   the dial`) so the diagram and `Describe()` can show it.
 
 ## Tests
 
-`go test ./examples/telephone/...` runs scenario tests, `fsmtest` checks (deep
+`go test ./examples/telephone/...` runs scenario tests, `charttest` checks (deep
 clone of the context, every event handled in every configuration) and a
 golden-file transcript of a CLI session. Two flags rewrite what the code
 generates:

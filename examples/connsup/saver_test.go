@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/lowaa/go-fsm"
+	"github.com/lowaa/go-statechart"
 )
 
 // tried reads the Store's next save, failed or not.
@@ -99,7 +99,7 @@ func TestSaveLaterSupersededRewriteIsStale(t *testing.T) {
 	letGo := func() { once.Do(func() { close(release) }) }
 	t.Cleanup(letGo) // a failed check mustn't leave the actor held, or Close hangs
 	go func() {
-		_ = r.sup.actor.Inspect(context.Background(), func(fsm.View[State], *Context) {
+		_ = r.sup.actor.Inspect(context.Background(), func(statechart.View[State], *Context) {
 			close(held)
 			<-release
 		})

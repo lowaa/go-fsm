@@ -5,26 +5,26 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/lowaa/go-fsm"
+	"github.com/lowaa/go-statechart"
 )
 
 type (
-	spec       = fsm.Spec[State, Kind, Event, *Ctx, Effect]
-	stateSpec  = fsm.StateSpec[State, Event, *Ctx, Effect]
-	transition = fsm.TransitionSpec[State, Kind, Event, *Ctx, Effect]
-	branch     = fsm.BranchSpec[State, Event, *Ctx, Effect]
-	guard      = fsm.Guard[State, Event, *Ctx]
-	action     = fsm.Action[State, Event, *Ctx, Effect]
-	view       = fsm.View[State]
-	out        = fsm.Out[State, Event, Effect]
+	spec       = statechart.Spec[State, Kind, Event, *Ctx, Effect]
+	stateSpec  = statechart.StateSpec[State, Event, *Ctx, Effect]
+	transition = statechart.TransitionSpec[State, Kind, Event, *Ctx, Effect]
+	branch     = statechart.BranchSpec[State, Event, *Ctx, Effect]
+	guard      = statechart.Guard[State, Event, *Ctx]
+	action     = statechart.Action[State, Event, *Ctx, Effect]
+	view       = statechart.View[State]
+	out        = statechart.Out[State, Event, Effect]
 
-	definition = fsm.Definition[State, Kind, Event, *Ctx, Effect]
-	machine    = fsm.Machine[State, Kind, Event, *Ctx, Effect]
+	definition = statechart.Definition[State, Kind, Event, *Ctx, Effect]
+	machine    = statechart.Machine[State, Kind, Event, *Ctx, Effect]
 )
 
 // Definition is the phone's statechart. It is built once and shared.
 var Definition = sync.OnceValues(func() (*definition, error) {
-	return fsm.Define(&spec{
+	return statechart.Define(&spec{
 		Root:        Line,
 		States:      states(),
 		Transitions: transitions(),
@@ -37,15 +37,15 @@ var Definition = sync.OnceValues(func() (*definition, error) {
 // the digit just dialled.
 func states() []stateSpec {
 	return []stateSpec{
-		{ID: Line, Type: fsm.Composite, Initial: Idle},
+		{ID: Line, Type: statechart.Composite, Initial: Idle},
 		{ID: Idle, Parent: Line, Entry: []action{forgetCall}},
 		{ID: Ringing, Parent: Line, Entry: []action{bell(true)}, Exit: []action{bell(false)}},
-		{ID: Handset, Parent: Line, Type: fsm.Composite, Initial: DialTone},
+		{ID: Handset, Parent: Line, Type: statechart.Composite, Initial: DialTone},
 
 		{ID: DialTone, Parent: Handset,
 			Entry: []action{tone(ToneDial), startTimer}, Exit: []action{tone(ToneSilence), stopTimer}},
 		{ID: Dialing, Parent: Handset, Entry: []action{startTimer}, Exit: []action{stopTimer}},
-		{ID: Dispatch, Parent: Handset, Type: fsm.Choice, Branches: []branch{
+		{ID: Dispatch, Parent: Handset, Type: statechart.Choice, Branches: []branch{
 			{When: numberIsValid, To: Connecting},
 			{To: Recording},
 		}},
@@ -113,14 +113,14 @@ func whileOffHook() []transition {
 func dialling() []transition {
 	return []transition{
 		{From: DialTone, On: KindDigit, When: isKey, To: Dialing, Do: []action{appendDigit}},
-		{From: DialTone, On: KindDigit, Else: true, Type: fsm.Ignore},
+		{From: DialTone, On: KindDigit, Else: true, Type: statechart.Ignore},
 		{From: DialTone, On: KindTimeout, To: Warble},
 
 		{From: Dialing, On: KindDigit, When: completesNumber, To: Dispatch, Do: []action{appendDigit}},
 		// DialTimeout is how long the phone waits for the next key, so each
 		// digit restarts the timer: Reenter runs Dialing's exit and entry.
-		{From: Dialing, On: KindDigit, When: addsDigit, Type: fsm.Reenter, Do: []action{appendDigit}},
-		{From: Dialing, On: KindDigit, Else: true, Type: fsm.Ignore},
+		{From: Dialing, On: KindDigit, When: addsDigit, Type: statechart.Reenter, Do: []action{appendDigit}},
+		{From: Dialing, On: KindDigit, Else: true, Type: statechart.Ignore},
 		{From: Dialing, On: KindTimeout, To: Warble},
 	}
 }
@@ -137,7 +137,7 @@ func afterDialling() []transition {
 func ignoring(from State, kinds ...Kind) []transition {
 	rows := make([]transition, len(kinds))
 	for i, k := range kinds {
-		rows[i] = transition{From: from, On: k, Type: fsm.Ignore}
+		rows[i] = transition{From: from, On: k, Type: statechart.Ignore}
 	}
 	return rows
 }

@@ -6,28 +6,28 @@ import (
 	"sync"
 	"time"
 
-	"github.com/lowaa/go-fsm"
+	"github.com/lowaa/go-statechart"
 )
 
 type (
 	// Definition is the rollout's machine, ready to make instances from.
-	Definition = fsm.Definition[State, Kind, Event, *Context, Effect]
+	Definition = statechart.Definition[State, Kind, Event, *Context, Effect]
 	// Machine is one instance of the rollout's machine.
-	Machine = fsm.Machine[State, Kind, Event, *Context, Effect]
+	Machine = statechart.Machine[State, Kind, Event, *Context, Effect]
 	// Snapshot is a machine's configuration and history, as Restore takes it.
-	Snapshot = fsm.Snapshot[State]
+	Snapshot = statechart.Snapshot[State]
 
-	spec       = fsm.Spec[State, Kind, Event, *Context, Effect]
-	stateSpec  = fsm.StateSpec[State, Event, *Context, Effect]
-	transition = fsm.TransitionSpec[State, Kind, Event, *Context, Effect]
-	branchSpec = fsm.BranchSpec[State, Event, *Context, Effect]
-	guardT     = fsm.Guard[State, Event, *Context]
-	actionT    = fsm.Action[State, Event, *Context, Effect]
-	out        = fsm.Out[State, Event, Effect]
+	spec       = statechart.Spec[State, Kind, Event, *Context, Effect]
+	stateSpec  = statechart.StateSpec[State, Event, *Context, Effect]
+	transition = statechart.TransitionSpec[State, Kind, Event, *Context, Effect]
+	branchSpec = statechart.BranchSpec[State, Event, *Context, Effect]
+	guardT     = statechart.Guard[State, Event, *Context]
+	actionT    = statechart.Action[State, Event, *Context, Effect]
+	out        = statechart.Out[State, Event, Effect]
 )
 
 var definition = sync.OnceValue(func() *Definition {
-	def, err := fsm.Define(newSpec())
+	def, err := statechart.Define(newSpec())
 	if err != nil {
 		// The spec is static, so this is a programming error, found by any test.
 		panic("rollout: invalid definition: " + err.Error())
@@ -61,15 +61,15 @@ func slicesOf[T any](groups ...[]T) []T {
 
 func topStates() []stateSpec {
 	return []stateSpec{
-		{ID: Root, Type: fsm.Composite, Initial: Idle},
+		{ID: Root, Type: statechart.Composite, Initial: Idle},
 		{ID: Idle, Parent: Root},
 		// Paused and RollingBack sit beside Rollout, not in it: leaving
 		// Rollout is what records its history, and what stops every timer
 		// and cancels all the work inside it.
-		{ID: Rollout, Parent: Root, Type: fsm.Composite, Initial: Preparing},
+		{ID: Rollout, Parent: Root, Type: statechart.Composite, Initial: Preparing},
 		{ID: Preparing, Parent: Rollout, Entry: []actionT{createCanary}},
-		{ID: Progressing, Parent: Rollout, Type: fsm.Parallel},
-		{ID: RolloutH, Parent: Rollout, Type: fsm.DeepHistory, Default: Preparing},
+		{ID: Progressing, Parent: Rollout, Type: statechart.Parallel},
+		{ID: RolloutH, Parent: Rollout, Type: statechart.DeepHistory, Default: Preparing},
 		{ID: Paused, Parent: Root},
 		{ID: RollingBack, Parent: Root, Entry: []actionT{rollBack, dropPromoting(ErrRolledBack)}},
 		{ID: Done, Parent: Root},
@@ -79,14 +79,14 @@ func topStates() []stateSpec {
 
 func progressingStates() []stateSpec {
 	return []stateSpec{
-		{ID: Traffic, Parent: Progressing, Type: fsm.Composite, Initial: Shifting},
+		{ID: Traffic, Parent: Progressing, Type: statechart.Composite, Initial: Shifting},
 		{ID: Shifting, Parent: Traffic, Entry: []actionT{setWeight}},
 		{
 			ID: Baking, Parent: Traffic,
 			Entry: []actionT{startTimer(TimerBake, bake)},
 			Exit:  []actionT{stopTimer(TimerBake)},
 		},
-		{ID: Advance, Parent: Traffic, Type: fsm.Choice, Branches: []branchSpec{
+		{ID: Advance, Parent: Traffic, Type: statechart.Choice, Branches: []branchSpec{
 			// Guards that read the other regions see them as they were before
 			// the microstep, which is when the bake ended.
 			{Name: "health isn't healthy", When: notHealthy, To: Baking, Do: []actionT{wait("health is not healthy")}},
@@ -95,11 +95,11 @@ func progressingStates() []stateSpec {
 			{Name: "next step", To: Shifting, Do: []actionT{nextStep}},
 		}},
 		{
-			ID: Health, Parent: Progressing, Type: fsm.Composite, Initial: Healthy,
+			ID: Health, Parent: Progressing, Type: statechart.Composite, Initial: Healthy,
 			Entry: []actionT{startTimer(TimerSample, sampleEvery)},
 			Exit:  []actionT{stopTimer(TimerSample), forgetSample},
 		},
-		{ID: Judge, Parent: Health, Type: fsm.Choice, Branches: []branchSpec{
+		{ID: Judge, Parent: Health, Type: statechart.Choice, Branches: []branchSpec{
 			// A choice's guards see the context from before the transition, so
 			// Bad doesn't count this sample yet.
 			{Name: "limit breached", When: breaches, To: Breached, Do: []actionT{recordBad}},
@@ -110,7 +110,7 @@ func progressingStates() []stateSpec {
 		{ID: Healthy, Parent: Health},
 		{ID: Degraded, Parent: Health},
 		{ID: Breached, Parent: Health, Entry: []actionT{raiseAbort("health breached")}},
-		{ID: Approval, Parent: Progressing, Type: fsm.Composite, Initial: Pending},
+		{ID: Approval, Parent: Progressing, Type: statechart.Composite, Initial: Pending},
 		{ID: Pending, Parent: Approval},
 		{ID: Approved, Parent: Approval, Entry: []actionT{resetStaleApproval}},
 	}
@@ -126,8 +126,8 @@ func lifecycle() []transition {
 		// A restored machine ran no entry action, so nothing they start is
 		// running. Re-entering through the history it records on the way out
 		// lands exactly where it was, and starts it all again.
-		{Name: "recover", From: Rollout, On: KindRecover, Type: fsm.Reenter, To: RolloutH},
-		{Name: "recover", From: RollingBack, On: KindRecover, Type: fsm.Reenter},
+		{Name: "recover", From: Rollout, On: KindRecover, Type: statechart.Reenter, To: RolloutH},
+		{Name: "recover", From: RollingBack, On: KindRecover, Type: statechart.Reenter},
 		{From: RollingBack, On: KindRolledBack, To: Failed, Do: []actionT{rolledBack}},
 	}
 }
@@ -135,28 +135,28 @@ func lifecycle() []transition {
 func preparing() []transition {
 	return []transition{
 		{From: Preparing, On: KindCanaryReady, When: canaryIsCurrent, To: Progressing, Do: []actionT{firstStep}},
-		{From: Preparing, On: KindCanaryReady, Else: true, Type: fsm.Ignore},
+		{From: Preparing, On: KindCanaryReady, Else: true, Type: statechart.Ignore},
 		// A create that failed may have made part of a canary, so it rolls
 		// back like any other failure, and the rollback deletes it.
-		{From: Preparing, On: KindCanaryFailed, When: canaryFailureIsCurrent, Type: fsm.Internal, Do: []actionT{abortCreate}},
-		{From: Preparing, On: KindCanaryFailed, Else: true, Type: fsm.Ignore},
+		{From: Preparing, On: KindCanaryFailed, When: canaryFailureIsCurrent, Type: statechart.Internal, Do: []actionT{abortCreate}},
+		{From: Preparing, On: KindCanaryFailed, Else: true, Type: statechart.Ignore},
 	}
 }
 
 func traffic() []transition {
 	return []transition{
 		{From: Shifting, On: KindWeightSet, When: weightIsCurrent, To: Baking, Do: []actionT{weightSet}},
-		{From: Shifting, On: KindWeightSet, Else: true, Type: fsm.Ignore},
-		{From: Shifting, On: KindShiftFailed, When: shiftFailureIsCurrent, Type: fsm.Internal, Do: []actionT{abortShift}},
-		{From: Shifting, On: KindShiftFailed, Else: true, Type: fsm.Ignore},
+		{From: Shifting, On: KindWeightSet, Else: true, Type: statechart.Ignore},
+		{From: Shifting, On: KindShiftFailed, When: shiftFailureIsCurrent, Type: statechart.Internal, Do: []actionT{abortShift}},
+		{From: Shifting, On: KindShiftFailed, Else: true, Type: statechart.Ignore},
 		{From: Baking, On: KindTimeout, When: timerIsCurrent(TimerBake), To: Advance},
-		{From: Baking, On: KindTimeout, Else: true, Type: fsm.Ignore},
+		{From: Baking, On: KindTimeout, Else: true, Type: statechart.Ignore},
 		{From: Baking, On: KindPromote, To: Advance},
-		{Name: "restart bake", From: Baking, On: KindRestartBake, Type: fsm.Reenter},
+		{Name: "restart bake", From: Baking, On: KindRestartBake, Type: statechart.Reenter},
 		// Approve is Approval's business. Every region's leaf looks for a
 		// transition, so without this the Root's refusal would answer it too,
 		// from this region's leaf. Health and Approval do likewise.
-		{From: Traffic, On: KindApprove, Type: fsm.Ignore},
+		{From: Traffic, On: KindApprove, Type: statechart.Ignore},
 	}
 }
 
@@ -165,31 +165,31 @@ func health() []transition {
 		// From the region itself, so a local transition: Health isn't exited,
 		// and its sample timer runs on.
 		{From: Health, On: KindSampled, When: sampleIsCurrent, To: Judge, Do: []actionT{judged}},
-		{From: Health, On: KindSampled, Else: true, Type: fsm.Ignore},
-		{From: Breached, On: KindSampled, Type: fsm.Ignore},
-		{Name: "sample", From: Health, On: KindTimeout, When: sampleDue(false), Type: fsm.Internal,
+		{From: Health, On: KindSampled, Else: true, Type: statechart.Ignore},
+		{From: Breached, On: KindSampled, Type: statechart.Ignore},
+		{Name: "sample", From: Health, On: KindTimeout, When: sampleDue(false), Type: statechart.Internal,
 			Do: []actionT{sample, startTimer(TimerSample, sampleEvery)}},
 		// A metrics source slower than the sampling would otherwise have every
 		// sample go stale, and none judged: the canary would promote unchecked.
 		// So the sample still awaited is judged bad, and its answer, if it
 		// comes, is stale. The next tick asks again.
-		{Name: "sample late", From: Health, On: KindTimeout, When: sampleDue(true), Type: fsm.Internal,
+		{Name: "sample late", From: Health, On: KindTimeout, When: sampleDue(true), Type: statechart.Internal,
 			Do: []actionT{sampleLate, startTimer(TimerSample, sampleEvery)}},
-		{From: Health, On: KindTimeout, Else: true, Type: fsm.Ignore},
-		{From: Health, On: KindPromote, Type: fsm.Ignore},
-		{From: Health, On: KindApprove, Type: fsm.Ignore},
+		{From: Health, On: KindTimeout, Else: true, Type: statechart.Ignore},
+		{From: Health, On: KindPromote, Type: statechart.Ignore},
+		{From: Health, On: KindApprove, Type: statechart.Ignore},
 	}
 }
 
 func approval() []transition {
 	return []transition{
 		{From: Pending, On: KindApprove, When: approvesCurrent, To: Approved, Do: []actionT{noteApproval}},
-		{From: Pending, On: KindApprove, Else: true, Type: fsm.Internal, Do: []actionT{refuseApproval(ErrNotCurrent)}},
-		{From: Approved, On: KindApprove, When: approvesApproved, Type: fsm.Ignore},
-		{From: Approved, On: KindApprove, When: approvesUnapproved, Type: fsm.Internal, Do: []actionT{noteApproval}},
-		{From: Approved, On: KindApprove, Else: true, Type: fsm.Internal, Do: []actionT{refuseApproval(ErrNotCurrent)}},
+		{From: Pending, On: KindApprove, Else: true, Type: statechart.Internal, Do: []actionT{refuseApproval(ErrNotCurrent)}},
+		{From: Approved, On: KindApprove, When: approvesApproved, Type: statechart.Ignore},
+		{From: Approved, On: KindApprove, When: approvesUnapproved, Type: statechart.Internal, Do: []actionT{noteApproval}},
+		{From: Approved, On: KindApprove, Else: true, Type: statechart.Internal, Do: []actionT{refuseApproval(ErrNotCurrent)}},
 		{From: Approved, On: KindStepStarted, To: Pending},
-		{From: Approval, On: KindPromote, Type: fsm.Ignore},
+		{From: Approval, On: KindPromote, Type: statechart.Ignore},
 	}
 }
 
@@ -197,27 +197,27 @@ func approval() []transition {
 // for every state, so an event the machine has no use for is dropped on
 // purpose, and a missing handler shows up as an error in the exhaustive test.
 func unhandled() []transition {
-	ignore := func(k Kind) transition { return transition{From: Root, On: k, Type: fsm.Ignore} }
+	ignore := func(k Kind) transition { return transition{From: Root, On: k, Type: statechart.Ignore} }
 	return []transition{
 		ignore(KindStart), ignore(KindPause), ignore(KindResume), ignore(KindAbort), ignore(KindRecover),
 		ignore(KindCanaryReady), ignore(KindCanaryFailed), ignore(KindWeightSet), ignore(KindShiftFailed),
 		ignore(KindSampled), ignore(KindRolledBack), ignore(KindTimeout), ignore(KindRestartBake),
 		ignore(KindStepStarted),
-		{From: Root, On: KindPromote, Type: fsm.Internal, Do: []actionT{refusePromote(ErrNotBaking)}},
-		{From: Root, On: KindApprove, Type: fsm.Internal, Do: []actionT{refuseApproval(ErrNotProgressing)}},
+		{From: Root, On: KindPromote, Type: statechart.Internal, Do: []actionT{refusePromote(ErrNotBaking)}},
+		{From: Root, On: KindApprove, Type: statechart.Internal, Do: []actionT{refuseApproval(ErrNotProgressing)}},
 	}
 }
 
 // guardOn narrows a guard to one event type. Any other event fails it.
 func guardOn[E Event](name string, fn func(c *Context, ev E) bool) guardT {
-	return guardT{Name: name, Fn: func(c *Context, ev Event, _ fsm.View[State]) bool {
+	return guardT{Name: name, Fn: func(c *Context, ev Event, _ statechart.View[State]) bool {
 		e, ok := ev.(E)
 		return ok && fn(c, e)
 	}}
 }
 
-func guard(name string, fn func(c *Context, v fsm.View[State]) bool) guardT {
-	return guardT{Name: name, Fn: func(c *Context, _ Event, v fsm.View[State]) bool { return fn(c, v) }}
+func guard(name string, fn func(c *Context, v statechart.View[State]) bool) guardT {
+	return guardT{Name: name, Fn: func(c *Context, _ Event, v statechart.View[State]) bool { return fn(c, v) }}
 }
 
 // isBad says whether a sample is bad: an error rate over the limit, or no
@@ -248,16 +248,16 @@ var (
 		return c.isBad(ev) && c.Bad+1 >= c.Policy.BreachAfter
 	})
 	badSample = guardOn("bad", func(c *Context, ev Sampled) bool { return c.isBad(ev) })
-	wasBad    = guard("the last was bad", func(c *Context, _ fsm.View[State]) bool { return c.Bad > 0 })
+	wasBad    = guard("the last was bad", func(c *Context, _ statechart.View[State]) bool { return c.Bad > 0 })
 
-	notHealthy = guard("Health not Healthy", func(_ *Context, v fsm.View[State]) bool { return !v.Is(Healthy) })
+	notHealthy = guard("Health not Healthy", func(_ *Context, v statechart.View[State]) bool { return !v.Is(Healthy) })
 	// awaitingApproval asks the context, not the region: Approved can be
 	// left over from the step before, when the store refused the row of its
 	// reset and a restart came before the retry.
-	awaitingApproval = guard("gated, not approved", func(c *Context, _ fsm.View[State]) bool {
+	awaitingApproval = guard("gated, not approved", func(c *Context, _ statechart.View[State]) bool {
 		return c.gated() && !c.approved()
 	})
-	lastStep = guard("no step after it", func(c *Context, _ fsm.View[State]) bool { return c.lastStep() })
+	lastStep = guard("no step after it", func(c *Context, _ statechart.View[State]) bool { return c.lastStep() })
 )
 
 // sampleDue is the sample timer going off, with a sample still awaited or

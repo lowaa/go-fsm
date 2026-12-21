@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/lowaa/go-fsm/fsmactor"
+	"github.com/lowaa/go-statechart/chartactor"
 )
 
 var (
@@ -161,7 +161,7 @@ func TestApproveIsDurable(t *testing.T) {
 	// Held, the actor can't answer before Approve gives up: an answer
 	// already there would be returned instead of ErrAbandoned.
 	letGo := r.hold()
-	assert.ErrorIs(t, r.ctl.Approve(ctx, r.ctl.NewApproval(1, "alice")), fsmactor.ErrAbandoned)
+	assert.ErrorIs(t, r.ctl.Approve(ctx, r.ctl.NewApproval(1, "alice")), chartactor.ErrAbandoned)
 	letGo()
 	r.expect(KindApprove)
 	r.status(Status{Phase: PhaseBaking, Step: 1, Weight: 25, Health: Healthy, Approved: true})
@@ -199,7 +199,7 @@ func TestRunsWithoutProcessed(t *testing.T) {
 	t.Cleanup(func() { _ = ctl.Close(context.Background()) })
 	require.NoError(t, ctl.Start())
 	// Inspect queues behind the Start, so the status is the Start's.
-	require.NoError(t, ctl.actor.Inspect(t.Context(), func(fsmView, *Context) {}))
+	require.NoError(t, ctl.actor.Inspect(t.Context(), func(chartView, *Context) {}))
 	assert.Equal(t, PhasePreparing, ctl.Status().Phase)
 }
 
@@ -310,7 +310,7 @@ func TestRestartMidRollbackRollsBack(t *testing.T) {
 	stuck := first.call(opWeight, 0)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	assert.ErrorIs(t, first.ctl.Close(ctx), fsmactor.ErrCloseTimeout)
+	assert.ErrorIs(t, first.ctl.Close(ctx), chartactor.ErrCloseTimeout)
 	recv(t, stuck.returned, "return of the rollback's call")
 	require.Equal(t, []State{RollingBack}, first.audit.last().Snapshot.Leaves)
 
@@ -530,7 +530,7 @@ func TestRunEndsWithItsContextDuringARollback(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	assert.ErrorIs(t, r.ctl.Close(ctx), fsmactor.ErrCloseTimeout)
+	assert.ErrorIs(t, r.ctl.Close(ctx), chartactor.ErrCloseTimeout)
 	recv(t, stuck.returned, "return of the rollback's call")
 }
 
@@ -553,7 +553,7 @@ func TestCloseIsBoundedByItsContext(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	assert.ErrorIs(t, r.ctl.Close(ctx), fsmactor.ErrCloseTimeout)
+	assert.ErrorIs(t, r.ctl.Close(ctx), chartactor.ErrCloseTimeout)
 	recv(t, stuck.ctx.Done(), "end of the rollback's context")
 	recv(t, stuck.returned, "return of the rollback's call")
 }

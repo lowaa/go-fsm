@@ -4,11 +4,11 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/lowaa/go-fsm"
+	"github.com/lowaa/go-statechart"
 )
 
 // State identifies a state of the machine. The zero value is unused:
-// go-fsm reads a zero ID as "none".
+// go-statechart reads a zero ID as "none".
 type State int
 
 // The states. Running holds the work, and Connected the live connection.
@@ -218,7 +218,7 @@ type Context struct {
 	Failures int
 	// Timers says which generation of each timer is armed. A timer that
 	// isn't armed has none, so a Timeout for it is stale whatever its Gen.
-	Timers fsm.Generations[TimerName]
+	Timers statechart.Generations[TimerName]
 }
 
 // NewContext is the context of a machine that hasn't started.

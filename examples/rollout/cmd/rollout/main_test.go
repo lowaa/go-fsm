@@ -35,14 +35,14 @@ func TestGolden(t *testing.T) {
 	}
 }
 
-// fsmslog logs a line for every microstep, which the audit log has a row for.
+// chartslog logs a line for every microstep, which the audit log has a row for.
 func TestLogsEveryMicrostep(t *testing.T) {
 	var out, logs bytes.Buffer
 	require.NoError(t, run("bad", &out, &logs))
 	lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
 	require.NotEmpty(t, lines)
 	for _, l := range lines {
-		assert.True(t, strings.HasPrefix(l, `level=INFO msg="fsm microstep"`), l)
+		assert.True(t, strings.HasPrefix(l, `level=INFO msg="statechart microstep"`), l)
 	}
 	assert.Equal(t, strings.Count(out.String(), "=> ["), len(lines))
 	assert.Contains(t, logs.String(), `to=[RollingBack] notes="[rolling back: health breached]"`)

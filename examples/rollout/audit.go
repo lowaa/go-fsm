@@ -7,7 +7,7 @@ import (
 	"log/slog"
 	"strings"
 
-	"github.com/lowaa/go-fsm"
+	"github.com/lowaa/go-statechart"
 )
 
 // RowVersion is the version of the rows this package writes. Version 1 rows
@@ -50,7 +50,7 @@ type auditor struct {
 	log   *slog.Logger
 }
 
-func (a *auditor) commit(ctx context.Context, c *fsm.Commit[State, Event, *Context]) error {
+func (a *auditor) commit(ctx context.Context, c *statechart.Commit[State, Event, *Context]) error {
 	row := rowOf(c)
 	if err := a.store.Append(ctx, row); err != nil {
 		a.log.Warn("audit row refused; will retry", "event", row.Event, "err", err)
@@ -61,7 +61,7 @@ func (a *auditor) commit(ctx context.Context, c *fsm.Commit[State, Event, *Conte
 
 // rowOf maps a commit to its row. The hook must not keep the contexts, as
 // After becomes the live one, so the row has a clone.
-func rowOf(c *fsm.Commit[State, Event, *Context]) *Row {
+func rowOf(c *statechart.Commit[State, Event, *Context]) *Row {
 	row := &Row{Version: RowVersion, Event: "start", Snapshot: c.To, Context: c.After.Clone()}
 	if !c.Start {
 		row.Event = c.Event.Kind().String()
@@ -82,7 +82,7 @@ func rowOf(c *fsm.Commit[State, Event, *Context]) *Row {
 	return row
 }
 
-type takenT = fsm.Taken[State]
+type takenT = statechart.Taken[State]
 
 func takenString(t *takenT) string {
 	var b strings.Builder
@@ -99,7 +99,7 @@ func takenString(t *takenT) string {
 // restore builds a machine from a row. A row from before the Approval region
 // existed is completed first, which is deliberate and visible: Restore itself
 // stays strict, and rejects a current row that is missing a region.
-func restore(def *Definition, row *Row, opts *fsm.Options[State, Event]) (*Machine, error) {
+func restore(def *Definition, row *Row, opts *statechart.Options[State, Event]) (*Machine, error) {
 	switch {
 	case row.Version < 1 || row.Version > RowVersion:
 		// 0 is a row with no version at all, and a later one was written by
