@@ -78,8 +78,8 @@ func (e *entry[S, K, E, C, F]) ascend(s, anc int) {
 // takes the child that holds the recorded leaves.
 func (e *entry[S, K, E, C, F]) history(h *node[S, E, C, F]) {
 	p := h.parent
-	rec, ok := e.records[p]
-	if !ok || len(rec) == 0 {
+	rec := e.records[p]
+	if len(rec) == 0 {
 		e.historyDefault(h, p)
 		return
 	}

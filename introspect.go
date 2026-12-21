@@ -96,9 +96,9 @@ func (t *transition[S, K, E, C, F]) target() int {
 
 // branchLabel is a branch's number and guard, led by its name when it has
 // one, then its actions and effects. doWord introduces the actions.
-func (d *Definition[S, K, E, C, F]) branchLabel(i int, b *branch[S, E, C, F], last bool, doWord string) string {
-	guard := "else"
-	if b.when.set() && !last {
+func (d *Definition[S, K, E, C, F]) branchLabel(i int, b *branch[S, E, C, F], doWord string) string {
+	guard := "else" // the last, the only one Define lets go without a guard
+	if b.when.set() {
 		guard = b.when.Name
 	}
 	p := &edgeParts{}
@@ -207,7 +207,7 @@ func (r *mermaidWriter[S, K, E, C, F]) simple(n *node[S, E, C, F], depth int) {
 func (r *mermaidWriter[S, K, E, C, F]) block(n *node[S, E, C, F], depth int) {
 	r.alias(n, depth)
 	r.line(depth, "state %s {", r.d.mid(n))
-	if n.typ == Composite && n.initial >= 0 {
+	if n.typ == Composite {
 		r.line(depth+1, "[*] --> %s", r.mid(n.initial))
 	}
 	for i, c := range n.children {
@@ -231,7 +231,7 @@ func (r *mermaidWriter[S, K, E, C, F]) edges() {
 		n := r.d.states[i]
 		for j := range n.branches {
 			b := &n.branches[j]
-			label := r.d.branchLabel(j, b, j == len(n.branches)-1, "/")
+			label := r.d.branchLabel(j, b, "/")
 			r.line(1, "%s --> %s : %s", r.d.mid(n), r.mid(b.to), label)
 		}
 	}
@@ -304,7 +304,7 @@ func (d *Definition[S, K, E, C, F]) describe(sb *strings.Builder, i, depth int, 
 	}
 	for j := range n.branches {
 		b := &n.branches[j]
-		fmt.Fprintf(sb, "%s%s -> %v\n", inner, d.branchLabel(j, b, j == len(n.branches)-1, "do"), d.states[b.to].id)
+		fmt.Fprintf(sb, "%s%s -> %v\n", inner, d.branchLabel(j, b, "do"), d.states[b.to].id)
 	}
 	for _, c := range n.children {
 		d.describe(sb, c, depth+1, byFrom)
@@ -313,11 +313,11 @@ func (d *Definition[S, K, E, C, F]) describe(sb *strings.Builder, i, depth int, 
 
 func (d *Definition[S, K, E, C, F]) stateNotes(n *node[S, E, C, F]) string {
 	var s string
-	if n.initial >= 0 {
-		s += fmt.Sprintf(" initial %v", d.states[n.initial].id)
-	}
-	if n.deflt >= 0 {
-		s += fmt.Sprintf(" default %v", d.states[n.deflt].id)
+	switch { // a composite has an initial, a history state a default
+	case n.initial >= 0:
+		s = fmt.Sprintf(" initial %v", d.states[n.initial].id)
+	case n.deflt >= 0:
+		s = fmt.Sprintf(" default %v", d.states[n.deflt].id)
 	}
 	if n.unused {
 		s += " unused"

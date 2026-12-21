@@ -98,6 +98,14 @@ func TestIntrospectionIsDeterministic(t *testing.T) {
 	}
 }
 
+func TestDescribeNotesAnUnusedStatesInitialToo(t *testing.T) {
+	s := base()
+	spare := comp("Spare", "Root", "s1")
+	spare.Unused = true
+	s.States = append(s.States, spare, leaf("s1", "Spare"))
+	assert.Contains(t, define(t, s).Describe(), "Spare (composite) initial s1 unused\n")
+}
+
 func TestStatesAreInDocumentOrder(t *testing.T) {
 	def := define(t, kitchen())
 	assert.Equal(t, []string{"Root", "Idle", "Route", "Busy", "Step", "wait-ing", "Spare"}, def.States())
