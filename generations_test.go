@@ -132,6 +132,13 @@ func TestGenerationsEqual(t *testing.T) {
 	assert.False(t, a.Equal(b))
 	b.Arm("x")
 	assert.True(t, a.Equal(b))
+
+	a.Disarm("x")
+	assert.False(t, a.Equal(b), "the same counter, but nothing current")
+	b.Arm("y")
+	b.Disarm("x")
+	b.Disarm("y")
+	assert.False(t, a.Equal(b), "nothing current in either, but another counter")
 }
 
 func TestGenerationsArmed(t *testing.T) {

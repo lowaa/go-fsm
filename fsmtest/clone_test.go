@@ -219,6 +219,51 @@ func TestDeepCloneTreatsNaNsAsEqual(t *testing.T) {
 	assert.True(t, AssertDeepClone(f, floaty{F: math.NaN(), C: complex(math.NaN(), 0)}), f.all())
 }
 
+// becoming's Clone is whatever to says, whatever the original holds.
+type becoming struct {
+	floaty
+	to floaty
+}
+
+func (b becoming) Clone() becoming { return becoming{floaty: b.to, to: b.to} }
+
+func TestDeepCloneFindsANaNOnOneSideOnly(t *testing.T) {
+	nan, cnan := math.NaN(), complex(math.NaN(), 0)
+	for name, tc := range map[string]struct {
+		from, to floaty
+		want     string
+	}{
+		"float lost":     {floaty{F: nan}, floaty{F: 1}, "floaty.F: differs"},
+		"float gained":   {floaty{F: 1}, floaty{F: nan}, "floaty.F: differs"},
+		"complex lost":   {floaty{C: cnan}, floaty{C: 1}, "floaty.C: differs"},
+		"complex gained": {floaty{C: 1}, floaty{C: cnan}, "floaty.C: differs"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &fakeTB{}
+			assert.False(t, AssertDeepClone(f, becoming{floaty: tc.from, to: tc.to}, Shared("to")))
+			assert.Contains(t, f.all(), tc.want)
+		})
+	}
+}
+
+func TestDeepCloneReportsANilMismatchOnce(t *testing.T) {
+	for name, tc := range map[string]struct {
+		fix  func(o, c *subject)
+		want string
+	}{
+		"nil slice, filled clone": {func(o, c *subject) { o.Tags, c.Tags = nil, []string{"a"} }, "Tags: differs: original nil is true, clone nil is false"},
+		"slice dropped":           {func(_, c *subject) { c.Tags = nil }, "Tags: differs: original nil is false, clone nil is true"},
+		"nil map, empty clone":    {func(o, c *subject) { o.Meta, c.Meta = nil, map[string]int{} }, "Meta: differs: original nil is true, clone nil is false"},
+		"map dropped":             {func(_, c *subject) { c.Meta = nil }, "Meta: differs: original nil is false, clone nil is true"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ok, msg := check(t, tc.fix)
+			assert.False(t, ok)
+			assert.Equal(t, tc.want, msg)
+		})
+	}
+}
+
 func TestDeepCloneComparesTimeByInstantAndZone(t *testing.T) {
 	zone := time.FixedZone("X", 3600)
 	ok, msg := check(t, func(o, c *subject) {
