@@ -89,6 +89,13 @@ func TestDefineRejects(t *testing.T) {
 		"a normal self":          {func(s *tspec) { s.Transitions[0].To = "A1" }, "spelt Reenter"},
 		"a normal without To":    {func(s *tspec) { s.Transitions[0].To = "" }, "needs a To"},
 		"an internal with To":    {func(s *tspec) { s.Transitions[0].Type = Internal }, "has no To"},
+		"a reenter to the root": {func(s *tspec) {
+			s.Transitions = append(s.Transitions, ttrans{From: "A", On: "up", Type: Reenter, To: "Root"})
+		}, "a reenter's target Root isn't inside its source"},
+		"a reenter to the root through a choice": {func(s *tspec) {
+			s.States = append(s.States, tstate{ID: "X", Parent: "A", Type: Choice, Branches: []BranchSpec[string, ev, *tctx, string]{{When: g, To: "A2"}, {To: "Root"}}})
+			s.Transitions = append(s.Transitions, ttrans{From: "A", On: "up", Type: Reenter, To: "X"})
+		}, "a reenter's target Root isn't inside its source"},
 		"an ignore with actions": {func(s *tspec) {
 			s.Transitions[0] = ttrans{From: "A1", On: "go", Type: Ignore, Do: []tact{logAct("x")}}
 		}, "ignore has no actions"},
