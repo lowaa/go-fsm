@@ -79,6 +79,41 @@ func TestGiveUpAfterTheAnswer(t *testing.T) {
 	assert.Equal(t, "v", (<-replies).value)
 }
 
+// bothReady is how often the tests below wait with the answer there and ctx
+// done. select picks one of the two at random, so this many tries miss the
+// ctx's branch with a chance of 2^-100.
+const bothReady = 100
+
+// A Call whose ctx ends as its answer arrives returns the answer, whichever
+// it sees first.
+func TestCallTakesAnAnswerThatCameAsItGaveUp(t *testing.T) {
+	c := newCalls(nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for range bothReady {
+		id, replies := c.add()
+		env := &envelope[event]{ctx: context.Background(), call: id}
+		require.True(t, env.begin())
+		c.answer(id, "v", errAsk)
+		q := &queuedCall[event]{calls: c, env: env, replies: replies}
+		v, err := q.wait(ctx)
+		require.Equal(t, errAsk, err)
+		require.Equal(t, "v", v)
+	}
+}
+
+// The same for an Inspect.
+func TestInspectTakesAnAnswerThatCameAsItGaveUp(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for range bothReady {
+		env := &envelope[event]{ctx: context.Background(), inspected: make(chan error, 1)}
+		require.True(t, env.begin())
+		env.inspected <- nil
+		require.NoError(t, waitInspect(ctx, env))
+	}
+}
+
 func TestReplyForUnknownCallIsDiscarded(t *testing.T) {
 	r := newRig(t).run()
 	r.post(event{k: kAsk, id: 999, arg: "nobody"})

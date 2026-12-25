@@ -75,6 +75,7 @@ type Handled[State comparable, Event, Ctx any] struct {
     Step[State, Event, Ctx]
     Err   error // the Fire's error; the call's reply, unless Held
     Held  bool  // Err is a refused commit, and the event is held for a retry
+    Unprocessed []Event // the events Err left unhandled, in order; empty when Held
 }
 
 // Run is the actor's loop. It returns when ctx is done, or Stop or Close is
@@ -192,7 +193,9 @@ Type parameters have descriptive names in declarations, as godoc shows them, and
 5. Cancel scoped work whose state was exited.
 6. Hold the events of a refused commit, with `Retry` set.
 7. Run `AfterEvent`.
-8. Deliver the decided replies, in order, then the call's default reply. The delivery is deferred, so it happens even if the `Runner` or `AfterEvent` panics and the owner recovers.
+8. Deliver the decided replies, in order, then the call's default reply. The delivery of the decided ones is deferred, so it happens even if the `Runner` or `AfterEvent` panics and the owner recovers.
+
+The actor doesn't recover a panic: it ends `Run`, which closes the actor on the way out. If the owner recovers around `Run`, no caller is left waiting. A call in hand with no decided reply is answered `ErrDropped`, wherever the panic came from: a guard, an action, the commit hook, the `Runner`, `AfterEvent`. So is an `Inspect` whose `fn` panicked. Its event may have committed before the panic, so here `ErrDropped` doesn't mean the event never ran.
 
 A caller is answered only after the step's effects have gone to the `Runner` and `AfterEvent` has run, whether by a `Replier` or by default: an answer never overtakes the effects that come before it, such as a delivery the same step emits. So a `Runner` effect must not wait for something its caller does only after its `Call` returns: that now deadlocks.
 
@@ -307,6 +310,7 @@ The design above was silent on these, or, in two places, couldn't be built as wr
 - **`Inspect` is withdrawn and abandoned as a `Call` is,** and `Close` answers a queued one `ErrDropped`. Given up after the actor began it, it returns `ErrAbandoned` while `fn` may still be running, so `fn` must not write to the caller's variables unless the caller waits for it some other way.
 
 **Errors and `OnError`**
+- **Raised events an error leaves unhandled are dropped, and `AfterEvent` is told which.** When a microstep fails, its event and every raised event queued behind it come back in the result's `Unprocessed`. Unless `Retry` holds them, the actor drops them and gives them to `AfterEvent` in `Handled.Unprocessed`, in order, for the owner to log or `Post` again. `OnError` is still called once, with the event that was posted, not the raised one that failed.
 - **`OnError` gets every error no caller is waiting for:** a `Post`'s, and those of the actor's own events: work outcomes, timers, `Abandoned` events. It runs only on the actor's goroutine, so `Close` doesn't give it the `Post`s it drops.
 - **The refused commit part way through a chain.** `Fire` returns `ErrCommit` with the refused event and those queued behind it in `Unprocessed`, and the microsteps before it stand. The call goes with the first held event, the refused one. Its reply is that event's error when the retry finally runs it. Each held event is retried as a `Fire` of its own.
 - **`Retry` waits `After`, times `Factor` for each refusal in a row, up to `Max`.** A zero `After` retries at once, still through the clock; the count starts again once an event goes through.

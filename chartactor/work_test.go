@@ -48,6 +48,22 @@ func TestScopedWorkCancelledOnExit(t *testing.T) {
 	recv(t, j.returned, "work returned")
 }
 
+// The cancel on exit doesn't need an AfterEvent, after which the actor checks
+// the scopes again. Nothing is queued behind the exit, as an Inspect would
+// check them too.
+func TestScopedWorkCancelledOnExitWithoutAfterEvent(t *testing.T) {
+	r := newRig(t, func(_ *rig, c *config, _ *tctx) { c.AfterEvent = nil })
+	startRun(r)
+	r.post(event{k: kBegin, job: "scoped"})
+	j := r.nextJob("scoped")
+	r.sync()
+	none(t, j.ctx.Done(), "cancel while busy")
+
+	r.post(event{k: kFinish})
+	recv(t, j.ctx.Done(), "cancel on exit")
+	recv(t, j.returned, "work returned")
+}
+
 // Cleanup through AfterScope starts only once the scope's work has returned,
 // even when that work ignores its cancellation for a while. It runs in a
 // synctest bubble: synctest.Wait returns only once every goroutine in it is

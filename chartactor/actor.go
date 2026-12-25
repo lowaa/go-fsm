@@ -37,7 +37,10 @@ type Config[State, Kind comparable, Event statechart.HasKind[Kind], Ctx statecha
 	Retry *RetryPolicy
 	// OnError gets a Post'ed event's error, which no caller is waiting for,
 	// on the actor's goroutine. The actor's own events, such as work
-	// outcomes, count as Post'ed.
+	// outcomes, count as Post'ed. It is called once, with the event that was
+	// Post'ed, even when the error is that of an event raised by it: the
+	// events the error left unhandled are AfterEvent's, in
+	// Handled.Unprocessed.
 	OnError func(ev Event, err error)
 	// Abandoned makes the event the machine is told a deferred call's caller
 	// gave up with, so it can unwind; false posts nothing. It runs on the
@@ -87,6 +90,12 @@ type Handled[State comparable, Event, Ctx any] struct {
 	// Held is set when Err is a refused commit and Config.Retry holds the
 	// event to try again, so the error isn't final.
 	Held bool
+	// Unprocessed is the events that Err left unhandled, in order: the one
+	// that failed, which is Event itself or one raised by it, then every
+	// raised event queued behind it. The actor drops them, so this is the
+	// owner's chance to log them or Post them again. It is empty when Held,
+	// as the actor then retries them itself.
+	Unprocessed []Event
 }
 
 // RetryPolicy is how a refused commit is retried.
@@ -216,7 +225,17 @@ func (a *Actor[S, K, E, C, F]) loop(ctx context.Context) {
 	}
 }
 
+// handle deals with one envelope. If something of the owner's panics on the
+// way, such as an action, the Runner or an Inspect's function, and the owner
+// recovers around Run, the loop is gone and nothing else would ever answer
+// the envelope in hand, as it is no longer in the mailbox: so it is dropped.
 func (a *Actor[S, K, E, C, F]) handle(ctx context.Context, env *envelope[E]) {
+	handled := false
+	defer func() {
+		if !handled {
+			a.drop(env)
+		}
+	}()
 	switch {
 	case !env.begin():
 		// Withdrawn: its caller has been told, or there is none.
@@ -229,6 +248,7 @@ func (a *Actor[S, K, E, C, F]) handle(ctx context.Context, env *envelope[E]) {
 	default:
 		a.fire(ctx, env)
 	}
+	handled = true
 }
 
 func (a *Actor[S, K, E, C, F]) fire(ctx context.Context, env *envelope[E]) {
@@ -286,7 +306,11 @@ func (a *Actor[S, K, E, C, F]) settle(ctx context.Context, env *envelope[E], res
 		a.refusals = 0 // the next outage starts from Retry.After
 	}
 	// A Step of its own, as the Runner was told not to keep or change its.
-	a.afterEvent(ctx, &Handled[S, E, C]{Step: *a.step(env.ev, start), Err: err, Held: retrying})
+	h := &Handled[S, E, C]{Step: *a.step(env.ev, start), Err: err, Held: retrying}
+	if !retrying {
+		h.Unprocessed = res.Unprocessed
+	}
+	a.afterEvent(ctx, h)
 	deliver()
 	if !answered {
 		a.answer(env, err)
@@ -455,8 +479,10 @@ func (a *Actor[S, K, E, C, F]) shutdown() {
 	a.work.close()
 }
 
-// drop answers an envelope Close took from the mailbox. A Post has no one
-// waiting, and isn't given to OnError, which runs only on the actor.
+// drop answers an envelope that won't be handled to its end: one Close took
+// from the mailbox, or one whose handling panicked. A call already answered
+// keeps its answer. A Post has no one waiting, and isn't given to OnError,
+// which runs only on the actor.
 func (a *Actor[S, K, E, C, F]) drop(env *envelope[E]) {
 	switch {
 	case env.call != 0:

@@ -34,18 +34,20 @@ const (
 type kind int
 
 const (
-	kNote   kind = iota + 1 // log arg
-	kAsk                    // reply "re:"+arg, or errAsk when arg is "boom"
-	kBegin                  // idle -> busy, deferring the call; job names scoped work
-	kFinish                 // busy -> idle, answering the deferred call with arg; job names cleanup
-	kQuit                   // busy -> idle: Config.Abandoned's event
-	kFail                   // no transition: ErrUnhandled
-	kSpawn                  // w.Go a job
-	kArm                    // w.After(d, tick arg)
-	kTick                   // log "tick:"+arg
-	kRelay                  // the runner Posts note arg, from the actor's goroutine; after a block if job is set
-	kChain                  // log arg, and raise note arg+"+"
-	kBlock                  // the runner blocks until the test lets it go
+	kNote         kind = iota + 1 // log arg
+	kAsk                          // reply "re:"+arg, or errAsk when arg is "boom"
+	kBegin                        // idle -> busy, deferring the call; job names scoped work
+	kFinish                       // busy -> idle, answering the deferred call with arg; job names cleanup
+	kQuit                         // busy -> idle: Config.Abandoned's event
+	kFail                         // no transition: ErrUnhandled
+	kSpawn                        // w.Go a job
+	kArm                          // w.After(d, tick arg)
+	kTick                         // log "tick:"+arg
+	kRelay                        // the runner Posts note arg, from the actor's goroutine; after a block if job is set
+	kChain                        // log arg, and raise note arg+"+"
+	kBlock                        // the runner blocks until the test lets it go
+	kPair                         // log arg, and raise notes arg+"1" and arg+"2"
+	kFailThenNote                 // raise a kFail, then note arg+"+"
 )
 
 type event struct {
@@ -194,6 +196,15 @@ func definition(t *testing.T) *statechart.Definition[st, kind, event, *tctx, any
 			}),
 			internal(kChain, "chain", func(c *tctx, ev event, o outT) {
 				logArg(c, ev, o)
+				o.Raise(note(ev.arg + "+"))
+			}),
+			internal(kPair, "pair", func(c *tctx, ev event, o outT) {
+				logArg(c, ev, o)
+				o.Raise(note(ev.arg + "1"))
+				o.Raise(note(ev.arg + "2"))
+			}),
+			internal(kFailThenNote, "fail then note", func(_ *tctx, ev event, o outT) {
+				o.Raise(event{k: kFail})
 				o.Raise(note(ev.arg + "+"))
 			}),
 			internal(kBlock, "block", func(_ *tctx, _ event, o outT) { o.Emit(blockFx{}) }),
@@ -372,6 +383,8 @@ type status struct {
 	err    error
 	held   bool
 	start  bool
+	// unprocessed is Handled's.
+	unprocessed []event
 }
 
 type reported struct {
@@ -455,7 +468,7 @@ func newRig(t *testing.T, opts ...option) *rig {
 func (r *rig) afterEvent(ctx context.Context, h *Handled[st, event, *tctx]) {
 	r.actorG.Store(goroutineID())
 	v, c, w := h.View, h.Ctx, h.Work
-	s := status{config: v.Configuration(), log: slices.Clone(c.log), ev: h.Event, err: h.Err, held: h.Held, start: h.Start}
+	s := status{config: v.Configuration(), log: slices.Clone(c.log), ev: h.Event, err: h.Err, held: h.Held, start: h.Start, unprocessed: h.Unprocessed}
 	r.latestMu.Lock()
 	r.latest = s
 	r.latestMu.Unlock()

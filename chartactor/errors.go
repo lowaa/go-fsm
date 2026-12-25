@@ -5,8 +5,10 @@ import "errors"
 var (
 	// ErrClosed is returned by Post, Call and Inspect after Close.
 	ErrClosed = errors.New("chartactor: closed")
-	// ErrDropped answers a call that Close ended: its event was still queued,
-	// or its reply was deferred and hadn't come.
+	// ErrDropped answers a call that the actor's end cut short: its event was
+	// still queued, or its reply was deferred and hadn't come. It also
+	// answers the call or Inspect in hand when a panic ends Run, and its
+	// event may then have committed.
 	ErrDropped = errors.New("chartactor: dropped at close")
 	// ErrWithdrawn is a Call's error when its caller gave up before the actor
 	// began the event: it never ran. It wraps the caller's ctx.Err().
