@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/lowaa/go-statechart"
 )
@@ -141,4 +142,27 @@ func TestAfterScopeWaitsForEveryScope(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A scoped job's context is released once the job has returned, though its
+// scope is still active: otherwise each job would leave one registered on the
+// actor's context for the actor's life.
+func TestScopedContextReleasedOnceTheJobReturns(t *testing.T) {
+	b := newBareWork(t, func(event) {})
+	started, release := make(chan context.Context, 1), make(chan struct{})
+	b.w.GoScoped(busy, func(ctx context.Context) (event, bool) {
+		started <- ctx
+		<-release
+		return event{}, false
+	})
+	ctx := recv(t, started, "the job")
+	b.w.mu.Lock()
+	job := b.w.scopes[busy][0]
+	b.w.mu.Unlock()
+	require.NoError(t, ctx.Err(), "while the job runs")
+	close(release)
+	recv(t, job.done, "the job returned")
+	require.ErrorIs(t, ctx.Err(), context.Canceled)
+	b.close()
+	recv(t, b.w.done, "done")
 }

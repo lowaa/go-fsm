@@ -71,6 +71,21 @@ func TestRefusedRaisedEvent(t *testing.T) {
 	r.committed("x", "x+")
 }
 
+// Every raised event behind a refused one is held with it, and they are
+// retried in the order they were raised, before what was posted since.
+func TestRefusedRaisedEventsKeepTheirOrder(t *testing.T) {
+	r := newRig(t, withRetry(retryAfter)).run()
+	r.store.refuseNext("x1", 1)
+
+	r.post(event{k: kPair, arg: "x"})
+	require.True(t, r.next().held)
+	r.post(note("later"))
+
+	r.clock.Advance(retryAfter)
+	r.sync()
+	r.committed("x", "x1", "x2", "later")
+}
+
 // An event that arrives while others are held hasn't begun, so its caller can
 // still withdraw it.
 func TestWithdrawWhileHeld(t *testing.T) {

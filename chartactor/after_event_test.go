@@ -107,3 +107,39 @@ func TestAfterEventSaysARefusedCommitIsHeld(t *testing.T) {
 		recv(t, r.errs, "OnError")
 	})
 }
+
+// The events an error leaves unhandled are dropped, so AfterEvent is told
+// which: the raised event that failed, and those raised behind it. OnError
+// still gets the posted event, once.
+func TestAfterEventIsToldTheUnprocessedEvents(t *testing.T) {
+	t.Run("a raised event fails", func(t *testing.T) {
+		r := newRig(t).run()
+		posted := event{k: kFailThenNote, arg: "x"}
+		r.post(posted)
+		s := r.next()
+		require.ErrorIs(t, s.err, statechart.ErrUnhandled)
+		assert.Equal(t, []event{{k: kFail}, note("x+")}, s.unprocessed)
+		assert.Equal(t, posted, recv(t, r.errs, "OnError").ev)
+
+		r.post(note("y"))
+		assert.Empty(t, r.next().unprocessed, "an event that went through")
+		none(t, r.errs, "a second OnError")
+		r.committed("x", "y")
+	})
+	t.Run("a refused commit with no retry", func(t *testing.T) {
+		r := newRig(t).run()
+		r.store.refuseNext("x1", 1)
+		r.post(event{k: kPair, arg: "x"})
+		s := r.next()
+		require.ErrorIs(t, s.err, statechart.ErrCommit)
+		assert.Equal(t, []event{note("x1"), note("x2")}, s.unprocessed)
+	})
+	t.Run("a refused commit held for its retry", func(t *testing.T) {
+		r := newRig(t, withRetry(retryAfter)).run()
+		r.store.refuseNext("x1", 1)
+		r.post(event{k: kPair, arg: "x"})
+		s := r.next()
+		require.True(t, s.held)
+		assert.Empty(t, s.unprocessed, "the actor retries them itself")
+	})
+}

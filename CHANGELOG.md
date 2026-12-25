@@ -2,6 +2,14 @@
 
 What each release changed. A **breaking** change says how to move to it. Before 1.0, a minor release may break the API. The design behind each change is in `docs/design.md` (its Decisions) and `docs/chartactor.md`.
 
+## Unreleased
+
+### Added
+- **`chartactor`: `Handled.Unprocessed`,** the events an error left unhandled, in order: the one that failed, then every raised event queued behind it. The actor drops them, as before, but `AfterEvent` can now log them or `Post` them again. It is empty when `Held`, as the actor then retries them itself. `OnError` is unchanged: it is called once, with the event that was posted. A `Handled` literal that doesn't name its fields, in a test say, now has to.
+
+### Fixed
+- **`chartactor`: a panic no longer leaves the call in hand waiting for ever.** When an action, the commit hook, the `Runner` or `AfterEvent` panicked and the owner recovered around `Run`, a `Call` with no reply decided yet waited until its own `ctx` ended, as did an `Inspect` whose function panicked. Both now get `ErrDropped`. The event may have committed before the panic.
+
 ## v0.8.0
 
 ### Changed

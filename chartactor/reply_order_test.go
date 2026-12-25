@@ -122,6 +122,19 @@ func TestReplyOrderHeldReplyNoStop(t *testing.T) {
 	r.committed("p2", "p2+")
 }
 
+// runRecovering is run for an owner that recovers around Run: the panic that
+// ended it comes on the channel.
+func runRecovering(r *rig) <-chan any {
+	r.t.Helper()
+	ran := make(chan any, 1)
+	go func() {
+		defer func() { ran <- recover() }()
+		_ = r.a.Run(context.Background())
+	}()
+	r.next()
+	return ran
+}
+
 // AfterEvent panics and the owner recovers around Run: the reply already
 // decided still reaches its caller, rather than leaving it to its deadline.
 func TestReplyOrderPanicInAfterEvent(t *testing.T) {
@@ -132,12 +145,7 @@ func TestReplyOrderPanicInAfterEvent(t *testing.T) {
 			panic("owner bug")
 		}
 	}
-	ran := make(chan any, 1)
-	go func() {
-		defer func() { ran <- recover() }()
-		_ = r.a.Run(context.Background())
-	}()
-	r.next()
+	ran := runRecovering(r)
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
 	res := r.call(ctx, callOf(pPanic, "p3"))
@@ -202,6 +210,8 @@ func (p panicRunner) Run(ctx context.Context, f any, s *stepT) {
 const (
 	qReplyPanic kind = iota + 200
 	qReplyBlock
+	qPanic // no reply, and the Runner panics
+	qDeferPanic
 )
 
 func runnerPanicDef(t *testing.T) *statechart.Definition[st, kind, event, *tctx, any] {
@@ -218,6 +228,11 @@ func runnerPanicDef(t *testing.T) *statechart.Definition[st, kind, event, *tctx,
 			{From: idle, On: kBegin, To: busy},
 			internal(qReplyPanic, "rp", func(_ *tctx, ev event, o outT) {
 				o.Emit(replyFx{id: ev.id, value: "v"})
+				o.Emit(panicFx{})
+			}),
+			internal(qPanic, "p", func(_ *tctx, _ event, o outT) { o.Emit(panicFx{}) }),
+			internal(qDeferPanic, "dp", func(_ *tctx, ev event, o outT) {
+				o.Emit(deferFx{id: ev.id})
 				o.Emit(panicFx{})
 			}),
 			internal(qReplyBlock, "rb", func(_ *tctx, ev event, o outT) {
@@ -242,17 +257,74 @@ func withRunnerPanic(r *rig, c *config, x *tctx) {
 // the Runner ran.
 func TestReplyOrderRunnerPanic(t *testing.T) {
 	r := newRig(t, withRunnerPanic)
-	ran := make(chan any, 1)
-	go func() {
-		defer func() { ran <- recover() }()
-		_ = r.a.Run(context.Background())
-	}()
-	r.next()
+	ran := runRecovering(r)
 	res := r.call(context.Background(), callOf(qReplyPanic, "q1"))
 	assert.Equal(t, "runner bug", recv(t, ran, "the panic"))
 	got := recv(t, res, "the answer, after the panic")
 	require.NoError(t, got.err)
 	assert.Equal(t, "v", got.value)
+}
+
+// Something of the owner's panics while a call with no reply decided is in
+// hand, and the owner recovers around Run: the call is answered ErrDropped,
+// rather than left waiting on an actor that is gone.
+func TestPanicDropsTheCallInHand(t *testing.T) {
+	panicOn := func(arg string) func(string) {
+		return func(got string) {
+			if got == arg {
+				panic("hook bug")
+			}
+		}
+	}
+	tests := []struct {
+		name  string
+		k     kind
+		setup func(r *rig)
+		want  string
+	}{
+		{name: "the Runner", k: qPanic, want: "runner bug"},
+		{name: "the Runner, the call deferred", k: qDeferPanic, want: "runner bug"},
+		{name: "the Runner, after Stop", k: qPanic, want: "runner bug", setup: func(r *rig) {
+			r.store.onCommit = func(arg string) {
+				if arg == "x" {
+					r.a.Stop()
+				}
+			}
+		}},
+		{name: "the commit hook, inside Fire", k: kNote, want: "hook bug", setup: func(r *rig) {
+			r.store.onCommit = panicOn("x")
+		}},
+		{name: "AfterEvent", k: kNote, want: "hook bug", setup: func(r *rig) {
+			r.after = func(_ context.Context, _ statechart.View[st], c *tctx, _ *workT) {
+				if len(c.log) > 0 {
+					panic("hook bug")
+				}
+			}
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newRig(t, withRunnerPanic)
+			if tt.setup != nil {
+				tt.setup(r)
+			}
+			ran := runRecovering(r)
+			res := r.call(context.Background(), callOf(tt.k, "x"))
+			assert.Equal(t, tt.want, recv(t, ran, "the panic"))
+			got := recv(t, res, "the answer, after the panic")
+			require.ErrorIs(t, got.err, ErrDropped)
+			assert.Zero(t, r.openCalls())
+		})
+	}
+}
+
+// The same for an Inspect whose own function panics.
+func TestPanicDropsTheInspectInHand(t *testing.T) {
+	r := newRig(t, withRunnerPanic)
+	ran := runRecovering(r)
+	res := r.inspect(context.Background(), func(statechart.View[st], *tctx) { panic("inspect bug") })
+	assert.Equal(t, "inspect bug", recv(t, ran, "the panic"))
+	require.ErrorIs(t, recv(t, res, "the answer, after the panic"), ErrDropped)
 }
 
 // A caller whose ctx ends while its step's Runner runs stops waiting, though
@@ -324,12 +396,7 @@ func withClaimed(r *rig, c *config, x *tctx) {
 // owner recovers: the claimed reply still reaches its caller.
 func TestReplyOrderReplyPanics(t *testing.T) {
 	r := newRig(t, withClaimed)
-	ran := make(chan any, 1)
-	go func() {
-		defer func() { ran <- recover() }()
-		_ = r.a.Run(context.Background())
-	}()
-	r.next()
+	ran := runRecovering(r)
 	res := r.call(context.Background(), callOf(rReplyBad, "r1"))
 	assert.Equal(t, "bad Reply", recv(t, ran, "the panic"))
 	got := recv(t, res, "the answer, after the panic")
